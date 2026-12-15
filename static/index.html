@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会记 · 智能会议纪要</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/icons.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">会</span><div><strong>会记</strong><small>智能会议纪要</small></div></div>
+      <button class="new-meeting" id="newMeeting" type="button"><img src="/static/icons/plus.svg" alt="" aria-hidden="true"> 新建会议</button>
+      <div class="sidebar-label">最近会议</div>
+      <div id="history" class="history"></div>
+      <div class="sidebar-foot">语音实时转写 · 结构化整理</div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div><span class="eyebrow">WORKSPACE / MEETING</span><h1>会议工作台</h1></div><span id="serviceStatus" class="service-status">服务检测中</span></header>
+      <section class="meeting-meta" aria-label="会议信息">
+        <label>会议主题<input id="topic" type="text" maxlength="120" placeholder="例如：产品迭代周会"></label>
+        <label>会议时间<input id="date" type="datetime-local"></label>
+        <label>参与人员<input id="participants" type="text" maxlength="500" placeholder="姓名之间用顿号分隔"></label>
+      </section>
+      <div class="workspace">
+        <section class="panel transcript-panel" aria-labelledby="transcriptTitle">
+          <div class="panel-heading"><div><div class="section-kicker">01 / CAPTURE</div><h2 id="transcriptTitle">实时转写</h2></div><div id="recordingBadge" class="recording-badge">待开始</div></div>
+          <div class="recorder-bar"><button id="recordButton" class="record-button" type="button"><span class="record-dot"></span><span id="recordText">开始录音</span></button><span class="timer" id="timer">00:00</span><span id="liveStatus" class="live-status">等待麦克风输入</span></div>
+          <label class="transcript-label" for="transcript">转写文本 <span>可编辑校正</span></label>
+          <textarea id="transcript" spellcheck="false" placeholder="开始录音后，语音转写将在这里出现。也可以直接粘贴会议记录。"></textarea>
+          <div class="transcript-footer"><span id="charCount">0 字</span><button id="sampleButton" class="text-button" type="button">载入示例记录</button></div>
+        </section>
+        <section class="panel minutes-panel" aria-labelledby="minutesTitle">
+          <div class="panel-heading"><div><div class="section-kicker">02 / ORGANIZE</div><h2 id="minutesTitle">会议纪要</h2></div><span class="result-status" id="resultStatus">尚未生成</span></div>
+          <div class="minutes-actions"><button id="generateButton" class="primary-button" type="button">生成纪要</button><button id="copyButton" class="icon-button" type="button" title="复制纪要" aria-label="复制纪要" disabled><img src="/static/icons/copy.svg" alt=""></button><button id="exportButton" class="icon-button" type="button" title="导出 Word" aria-label="导出 Word" disabled><img src="/static/icons/download.svg" alt=""></button></div>
+          <div id="minutesContent" class="minutes-content"><div class="empty-state"><div class="empty-symbol">≡</div><strong>纪要将在这里呈现</strong><p>完成录音或粘贴转写文本后，即可生成讨论要点、决策和行动项。</p></div></div>
+        </section>
+      </div>
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
