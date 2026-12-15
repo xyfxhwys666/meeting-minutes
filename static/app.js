@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const state = { ws: null, stream: null, context: null, node: null, source: null, started: 0, interval: null, recording: false, minutes: null };
+const state = { ws: null, stream: null, context: null, node: null, source: null, started: 0, interval: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null };
 const sample = "主持人：今天讨论新版移动端上线安排。产品页面已经完成初稿，用户测试反馈登录流程步骤偏多。张敏建议保留短信登录，并在首页增加最近使用入口。大家同意优先解决登录流程，决定本周五前完成新版交互稿。由张敏负责交互稿，周五前提交给研发。李强负责接口联调，下周一完成。测试组准备回归用例，下周二开始验证。下次会议再确认正式上线日期。";
 let toastTimer;
 
@@ -51,8 +51,10 @@ async function refreshHistory() {
 }
 
 async function startRecording() {
+  if (state.finalizing) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) { toast('当前浏览器不支持音频采集，请使用最新版 Chrome 或 Edge'); return; }
   try {
+    state.transcriptPrefix = $('transcript').value.trim();
     state.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
     state.ws = new WebSocket(`${scheme}//${location.host}/api/live`);
@@ -61,12 +63,23 @@ async function startRecording() {
     state.ws.onmessage = event => {
       const message = JSON.parse(event.data);
       if (message.type === 'transcript' || message.type === 'final') {
-        setTranscript(message.transcript);
+        setTranscript([state.transcriptPrefix, message.transcript].filter(Boolean).join('\n'));
         $('liveStatus').textContent = message.type === 'final' ? '转写完成' : '转写已更新';
+        if (message.type === 'final') {
+          state.finalizing = false;
+          $('transcript').readOnly = false;
+          $('recordButton').disabled = false;
+          state.ws?.close();
+        }
       } else if (message.type === 'status') $('liveStatus').textContent = message.message;
       else if (message.type === 'error') { toast(message.message); $('liveStatus').textContent = '转写出错'; }
     };
-    state.ws.onclose = () => { if (state.recording) stopRecording(false); };
+    state.ws.onclose = () => {
+      if (state.recording) stopRecording(false);
+      state.finalizing = false;
+      $('transcript').readOnly = false;
+      $('recordButton').disabled = false;
+    };
     state.context = new AudioContext();
     await state.context.audioWorklet.addModule('/static/audio-worklet.js');
     state.source = state.context.createMediaStreamSource(state.stream);
@@ -76,6 +89,7 @@ async function startRecording() {
     state.node.connect(state.context.destination);
     state.started = Date.now();
     state.recording = true;
+    $('transcript').readOnly = true;
     $('recordButton').classList.add('active');
     $('recordingBadge').classList.add('active');
     $('recordingBadge').textContent = '录音中';
@@ -85,6 +99,7 @@ async function startRecording() {
   } catch (error) {
     toast(error.name === 'NotAllowedError' ? '请允许浏览器使用麦克风' : error.message);
     await stopRecording(false);
+    $('transcript').readOnly = false;
   }
 }
 
@@ -97,6 +112,8 @@ async function stopRecording(sendStop = true) {
   await state.context?.close().catch(() => {});
   state.node = state.source = state.stream = state.context = null;
   if (state.ws?.readyState === WebSocket.OPEN && sendStop) {
+    state.finalizing = true;
+    $('recordButton').disabled = true;
     state.ws.send(JSON.stringify({ type: 'stop' }));
     $('liveStatus').textContent = '正在完成转写';
   } else state.ws?.close();
@@ -107,6 +124,7 @@ async function stopRecording(sendStop = true) {
 }
 
 async function generate() {
+  if (state.recording || state.finalizing) { toast('请等待录音转写完成'); return; }
   const transcript = $('transcript').value.trim();
   if (!transcript) { toast('请先录音或输入会议记录'); return; }
   const button = $('generateButton');
@@ -125,7 +143,7 @@ async function generate() {
 
 $('recordButton').addEventListener('click', () => state.recording ? stopRecording() : startRecording());
 $('transcript').addEventListener('input', () => { $('charCount').textContent = `${$('transcript').value.length} 字`; });
-$('sampleButton').addEventListener('click', () => { if (state.recording) return toast('请先结束录音'); $('topic').value = '移动端产品迭代周会'; $('participants').value = '张敏、李强、测试组'; setTranscript(sample); toast('已载入示例会议记录'); });
+$('sampleButton').addEventListener('click', () => { if (state.recording || state.finalizing) return toast('请先等待转写完成'); $('topic').value = '移动端产品迭代周会'; $('participants').value = '张敏、李强、测试组'; setTranscript(sample); toast('已载入示例会议记录'); });
 $('generateButton').addEventListener('click', generate);
 $('copyButton').addEventListener('click', async () => { try { await navigator.clipboard.writeText(minutesText(state.minutes)); toast('纪要已复制'); } catch { toast('复制失败，请检查浏览器权限'); } });
 $('exportButton').addEventListener('click', async () => {
@@ -137,8 +155,8 @@ $('exportButton').addEventListener('click', async () => {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) { toast(error.message); }
 });
-$('newMeeting').addEventListener('click', () => { if (state.recording) return toast('请先结束录音'); $('topic').value = ''; $('date').value = dateValue(); $('participants').value = ''; setTranscript(''); state.minutes = null; $('copyButton').disabled = $('exportButton').disabled = true; $('resultStatus').textContent = '尚未生成'; $('minutesContent').innerHTML = '<div class="empty-state"><div class="empty-symbol">≡</div><strong>纪要将在这里呈现</strong><p>完成录音或粘贴转写文本后，即可生成讨论要点、决策和行动项。</p></div>'; $('timer').textContent = '00:00'; });
-$('history').addEventListener('click', async event => { const button = event.target.closest('[data-id]'); if (!button || state.recording) return; try { const response = await fetch(`/api/meetings/${button.dataset.id}`); if (!response.ok) throw new Error('加载失败'); const data = await response.json(); $('topic').value = data.topic; $('date').value = data.date.replace(' ', 'T').slice(0, 16); $('participants').value = data.participants; setTranscript(data.transcript); renderMinutes(data); } catch (error) { toast(error.message); } });
+$('newMeeting').addEventListener('click', () => { if (state.recording || state.finalizing) return toast('请先等待转写完成'); $('topic').value = ''; $('date').value = dateValue(); $('participants').value = ''; setTranscript(''); state.minutes = null; $('copyButton').disabled = $('exportButton').disabled = true; $('resultStatus').textContent = '尚未生成'; $('minutesContent').innerHTML = '<div class="empty-state"><div class="empty-symbol">≡</div><strong>纪要将在这里呈现</strong><p>完成录音或粘贴转写文本后，即可生成讨论要点、决策和行动项。</p></div>'; $('timer').textContent = '00:00'; });
+$('history').addEventListener('click', async event => { const button = event.target.closest('[data-id]'); if (!button || state.recording || state.finalizing) return; try { const response = await fetch(`/api/meetings/${button.dataset.id}`); if (!response.ok) throw new Error('加载失败'); const data = await response.json(); $('topic').value = data.topic; $('date').value = data.date.replace(' ', 'T').slice(0, 16); $('participants').value = data.participants; setTranscript(data.transcript); renderMinutes(data); } catch (error) { toast(error.message); } });
 $('date').value = dateValue();
 refreshHistory();
 fetch('/api/health').then(r => r.json()).then(data => { $('serviceStatus').textContent = data.ok ? `服务在线 · ${data.ai_summary ? 'AI 纪要' : '本地纪要'}` : '服务异常'; }).catch(() => { $('serviceStatus').textContent = '服务异常'; });

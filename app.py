@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 from docx import Document
+from opencc import OpenCC
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,8 +21,10 @@ from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).parent
 DB_PATH = ROOT / "meetings.db"
-MODEL_NAME = os.getenv("WHISPER_MODEL", "base")
+MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 MAX_SAMPLES = 16_000 * 60 * 30
+CHUNK_SAMPLES = 16_000 * 15
+SIMPLIFIED = OpenCC("t2s")
 _model = None
 _model_lock = asyncio.Lock()
 
@@ -95,64 +98,69 @@ async def get_model():
 
 
 def transcribe_sync(model, samples: np.ndarray) -> str:
-    segments, _ = model.transcribe(samples, beam_size=2, vad_filter=True)
-    return "".join(segment.text.strip() for segment in segments).strip()
+    segments, _ = model.transcribe(
+        samples,
+        language="zh",
+        task="transcribe",
+        beam_size=5,
+        vad_filter=True,
+        condition_on_previous_text=False,
+        initial_prompt="以下是普通话会议录音，请使用简体中文和标点符号转写。",
+    )
+    lines = [SIMPLIFIED.convert(segment.text.strip()) for segment in segments if segment.text.strip()]
+    return "".join(lines).strip()
 
 
 @app.websocket("/api/live")
 async def live(websocket: WebSocket):
     await websocket.accept()
-    pieces: list[np.ndarray] = []
-    sample_count = 0
-    last_processed = 0
-    last_transcript = ""
-    working = False
-    closed = False
+    pending = bytearray()
+    total_samples = 0
+    transcript_parts: list[str] = []
+    worker: asyncio.Task | None = None
 
     async def process(final=False):
-        nonlocal working, last_processed, last_transcript
-        if working or sample_count == 0:
-            if final and sample_count == 0:
-                await websocket.send_json({"type": "final", "transcript": ""})
-            return
-        if final and last_processed == sample_count:
-            await websocket.send_json({"type": "final", "transcript": last_transcript})
-            return
-        working = True
-        try:
-            await websocket.send_json({"type": "status", "message": "正在识别语音…"})
-            model = await get_model()
-            snapshot = np.concatenate(pieces).astype(np.float32) / 32768.0
-            transcript = await asyncio.to_thread(transcribe_sync, model, snapshot)
-            last_processed = len(snapshot)
-            last_transcript = transcript
-            await websocket.send_json({"type": "final" if final else "transcript", "transcript": transcript})
-        except Exception as exc:
-            await websocket.send_json({"type": "error", "message": f"语音识别失败：{exc}"})
-        finally:
-            working = False
+        while len(pending) >= CHUNK_SAMPLES * 2 or (final and pending):
+            length = CHUNK_SAMPLES * 2 if len(pending) >= CHUNK_SAMPLES * 2 else len(pending)
+            chunk = bytes(pending[:length])
+            del pending[:length]
+            try:
+                await websocket.send_json({"type": "status", "message": "正在识别语音…"})
+                model = await get_model()
+                samples = np.frombuffer(chunk, dtype="<i2").astype(np.float32) / 32768.0
+                text = await asyncio.to_thread(transcribe_sync, model, samples)
+                if text:
+                    transcript_parts.append(text)
+                await websocket.send_json({"type": "transcript", "transcript": "\n".join(transcript_parts)})
+            except Exception as exc:
+                await websocket.send_json({"type": "error", "message": f"语音识别失败：{exc}"})
+        if final:
+            await websocket.send_json({"type": "final", "transcript": "\n".join(transcript_parts)})
 
     try:
-        while not closed:
+        while True:
             message = await websocket.receive()
             if message.get("type") == "websocket.disconnect":
                 break
             if message.get("bytes") is not None:
-                chunk = np.frombuffer(message["bytes"], dtype="<i2").copy()
-                if sample_count + len(chunk) > MAX_SAMPLES:
+                chunk = message["bytes"]
+                if len(chunk) % 2:
+                    await websocket.send_json({"type": "error", "message": "音频数据格式错误"})
+                    continue
+                if total_samples + len(chunk) // 2 > MAX_SAMPLES:
                     await websocket.send_json({"type": "error", "message": "单次录音最多 30 分钟，请结束并生成纪要。"})
                     continue
-                pieces.append(chunk)
-                sample_count += len(chunk)
-                if sample_count - last_processed >= 16_000 * 6 and not working:
-                    asyncio.create_task(process())
+                pending.extend(chunk)
+                total_samples += len(chunk) // 2
+                if len(pending) >= CHUNK_SAMPLES * 2 and (worker is None or worker.done()):
+                    worker = asyncio.create_task(process())
             elif message.get("text"):
                 data = json.loads(message["text"])
                 if data.get("type") == "stop":
-                    while working:
-                        await asyncio.sleep(0.1)
+                    if worker:
+                        await worker
                     await process(final=True)
-                    closed = True
+                    break
     except WebSocketDisconnect:
         pass
     finally:
@@ -163,12 +171,45 @@ async def live(websocket: WebSocket):
 
 
 def split_sentences(text: str) -> list[str]:
-    return [s.strip(" \n\t-•") for s in re.split(r"[。！？!?\n]+", text) if s.strip(" \n\t-•")]
+    sentences = []
+    for sentence in re.split(r"[。！？!?；;\n]+", SIMPLIFIED.convert(text)):
+        sentence = sentence.strip(" \t-•，,。")
+        if not sentence:
+            continue
+        if len(sentence) <= 65 or sentence.count("，") + sentence.count(",") < 2:
+            sentences.append(sentence)
+            continue
+        parts = re.split(r"[，,]+", sentence)
+        current = ""
+        for part in parts:
+            part = part.strip()
+            if not part:
+                continue
+            if current and len(current) + len(part) + 1 > 55:
+                sentences.append(current)
+                current = ""
+            if len(part) > 90:
+                if current:
+                    sentences.append(current)
+                    current = ""
+                continue
+            current = f"{current}，{part}" if current else part
+        if current:
+            sentences.append(current)
+    return sentences
 
 
 def local_minutes(data: MeetingInput) -> Minutes:
     sentences = split_sentences(data.transcript)
     decisions, points, actions = [], [], []
+    if len(data.transcript) > 300 and len(re.findall(r"[。！？!?；;\n]", data.transcript)) < 2:
+        return Minutes(
+            topic=data.topic.strip() or "未命名会议",
+            date=data.date.strip() or datetime.now().strftime("%Y-%m-%d %H:%M"),
+            participants=data.participants.strip() or "待补充",
+            summary="转写缺少清晰断句，请先校对原文后重新生成纪要。",
+            points=[], decisions=[], actions=[], transcript=data.transcript.strip(),
+        )
     decision_words = ("决定", "确定", "同意", "通过", "定下来", "达成一致")
     action_words = ("负责", "完成", "跟进", "提交", "准备", "安排", "落实", "验证")
     for sentence in sentences:
@@ -176,7 +217,9 @@ def local_minutes(data: MeetingInput) -> Minutes:
         only_completed_work = "已经完成" in sentence and not any(
             word in sentence for word in ("负责", "跟进", "提交", "准备", "安排", "落实", "验证")
         )
-        if any(word in sentence for word in decision_words):
+        if any(word in sentence for word in decision_words) and not any(
+            word in sentence for word in ("未决定", "没决定", "待确定", "还没确定", "尚未确定")
+        ):
             decisions.append(sentence)
         elif has_action and not only_completed_work:
             owner_match = re.search(r"(?:由|让|请)([\u4e00-\u9fa5]{2,4})(?:负责|来|在)", sentence)
@@ -188,15 +231,13 @@ def local_minutes(data: MeetingInput) -> Minutes:
             actions.append(Action(task=sentence, owner=owner_match.group(1) if owner_match else "待确认", deadline=deadline_match.group(0) if deadline_match else "待确认"))
         else:
             points.append(sentence)
-    if not points:
-        points = [s for s in sentences if s not in decisions][:5]
-    summary_parts = (points[:1] + decisions[:1]) if decisions else (points or sentences)[:2]
+    summary_parts = (points[:1] + decisions[:1]) if decisions else points[:2]
     return Minutes(
         topic=data.topic.strip() or "未命名会议",
         date=data.date.strip() or datetime.now().strftime("%Y-%m-%d %H:%M"),
         participants=data.participants.strip() or "待补充",
-        summary="；".join(summary_parts)[:180] or "暂无可提取内容",
-        points=points[:8], decisions=decisions[:8], actions=actions[:12],
+        summary="；".join(summary_parts)[:150] or "未识别到明确讨论要点，请核对转写文本。",
+        points=points[:6], decisions=decisions[:6], actions=actions[:8],
         transcript=data.transcript.strip(),
     )
 

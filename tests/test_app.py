@@ -60,7 +60,26 @@ class MeetingFlowTests(unittest.TestCase):
                 websocket.send_bytes(bytes(16_000 * 2))
                 websocket.send_text('{"type":"stop"}')
                 self.assertEqual(websocket.receive_json()["type"], "status")
+                self.assertEqual(websocket.receive_json(), {"type": "transcript", "transcript": "测试转写"})
                 self.assertEqual(websocket.receive_json(), {"type": "final", "transcript": "测试转写"})
+
+    def test_long_unpunctuated_speech_is_not_copied_into_minutes(self):
+        transcript = "所以我可能是我的理由是大叔的手指控理部的所以我在最终点是我们的整体力度" * 12
+        response = self.client.post("/api/meetings", json={"transcript": transcript})
+        self.assertEqual(response.status_code, 200)
+        minutes = response.json()
+        self.assertLess(len(minutes["summary"]), 80)
+        self.assertEqual(minutes["points"], [])
+        self.assertEqual(minutes["actions"], [])
+
+    def test_long_sentence_is_split_into_readable_points(self):
+        transcript = "我们讨论了登录流程步骤偏多，用户经常在验证码页面退出，建议减少不必要的确认步骤，设计团队会评估短信登录入口，研发需要核对现有接口，测试也会补充回归用例。"
+        minutes = meeting_app.local_minutes(meeting_app.MeetingInput(transcript=transcript))
+        self.assertTrue(minutes.points)
+        self.assertTrue(all(len(point) <= 90 for point in minutes.points))
+
+    def test_traditional_chinese_is_normalized(self):
+        self.assertEqual(meeting_app.SIMPLIFIED.convert("今天討論項目進度"), "今天讨论项目进度")
 
 
 if __name__ == "__main__":
