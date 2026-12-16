@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const state = { ws: null, stream: null, context: null, node: null, source: null, started: 0, interval: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null };
+const state = { ws: null, stream: null, context: null, node: null, source: null, started: 0, interval: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
 const sample = "主持人：今天讨论新版移动端上线安排。产品页面已经完成初稿，用户测试反馈登录流程步骤偏多。张敏建议保留短信登录，并在首页增加最近使用入口。大家同意优先解决登录流程，决定本周五前完成新版交互稿。由张敏负责交互稿，周五前提交给研发。李强负责接口联调，下周一完成。测试组准备回归用例，下周二开始验证。下次会议再确认正式上线日期。";
 let toastTimer;
 
@@ -22,6 +22,51 @@ function dateValue() {
 function setTranscript(value) {
   $('transcript').value = value;
   $('charCount').textContent = `${value.length} 字`;
+}
+
+function showDialog(id) {
+  $(id).hidden = false;
+  document.body.classList.add('dialog-open');
+  $(id).querySelector('input,button')?.focus();
+}
+
+function hideDialog(id) {
+  $(id).hidden = true;
+  if (![...document.querySelectorAll('.dialog-backdrop')].some(dialog => !dialog.hidden)) document.body.classList.remove('dialog-open');
+}
+
+function updateModeLabels() {
+  if (!state.settings) return;
+  const asr = state.settings.asr_provider === 'cloud' ? '云端转写' : `本地 ${state.settings.local_model}`;
+  const summary = state.settings.minutes_provider === 'cloud' ? '云端纪要' : '本地纪要';
+  $('modeLabel').textContent = `${asr} · ${summary}`;
+  $('serviceStatus').textContent = state.settings.api_key_configured ? '云端密钥已配置' : '仅本地处理';
+}
+
+function syncSettingsVisibility() {
+  const asrCloud = $('asrProvider').value === 'cloud';
+  const minutesCloud = $('minutesProvider').value === 'cloud';
+  $('localModelRow').hidden = asrCloud;
+  $('cloudSettings').hidden = !(asrCloud || minutesCloud || state.settings?.api_key_configured);
+}
+
+async function loadSettings() {
+  const response = await fetch('/api/settings/models');
+  if (!response.ok) throw new Error('读取模型配置失败');
+  const settings = await response.json();
+  state.settings = settings;
+  $('asrProvider').value = settings.asr_provider;
+  $('minutesProvider').value = settings.minutes_provider;
+  $('localModel').value = settings.local_model;
+  $('baseUrl').value = settings.base_url;
+  $('asrModel').value = settings.asr_model;
+  $('minutesModel').value = settings.minutes_model;
+  $('apiKey').value = '';
+  $('apiKey').placeholder = settings.api_key_configured ? '已保存密钥；留空则保持不变' : '粘贴服务商提供的密钥';
+  $('keyStatus').textContent = settings.api_key_configured ? '已在本机配置' : '尚未配置';
+  $('removeKey').checked = false;
+  syncSettingsVisibility();
+  updateModeLabels();
 }
 
 function renderMinutes(minutes) {
@@ -52,10 +97,16 @@ async function refreshHistory() {
 
 async function startRecording() {
   if (state.finalizing) return;
+  if (!state.recording && !state.confirmedStart) {
+    $('recordTitle').value = $('topic').value.trim();
+    showDialog('recordDialog');
+    return;
+  }
+  state.confirmedStart = false;
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) { toast('当前浏览器不支持音频采集，请使用最新版 Chrome 或 Edge'); return; }
   try {
     state.transcriptPrefix = $('transcript').value.trim();
-    state.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    state.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
     state.ws = new WebSocket(`${scheme}//${location.host}/api/live`);
     state.ws.binaryType = 'arraybuffer';
@@ -81,12 +132,14 @@ async function startRecording() {
       $('recordButton').disabled = false;
     };
     state.context = new AudioContext();
-    await state.context.audioWorklet.addModule('/static/audio-worklet.js');
+    await state.context.audioWorklet.addModule('/static/audio-worklet.js?v=20261216.2');
     state.source = state.context.createMediaStreamSource(state.stream);
     state.node = new AudioWorkletNode(state.context, 'pcm-processor');
     state.node.port.onmessage = event => { if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(event.data); };
     state.source.connect(state.node);
-    state.node.connect(state.context.destination);
+    const muteMonitor = state.context.createGain();
+    muteMonitor.gain.value = 0;
+    state.node.connect(muteMonitor).connect(state.context.destination);
     state.started = Date.now();
     state.recording = true;
     $('transcript').readOnly = true;
@@ -142,6 +195,57 @@ async function generate() {
 }
 
 $('recordButton').addEventListener('click', () => state.recording ? stopRecording() : startRecording());
+$('startNow').addEventListener('click', () => {
+  const title = $('recordTitle').value.trim();
+  if (title) $('topic').value = title;
+  hideDialog('recordDialog');
+  state.confirmedStart = true;
+  startRecording();
+});
+$('openSettings').addEventListener('click', async () => { try { await loadSettings(); showDialog('settingsDialog'); } catch (error) { toast(error.message); } });
+$('openSettingsTop').addEventListener('click', () => $('openSettings').click());
+$('recordDialogSettings').addEventListener('click', async () => { hideDialog('recordDialog'); try { await loadSettings(); showDialog('settingsDialog'); } catch (error) { toast(error.message); } });
+document.querySelector('[data-view="workspace"]').addEventListener('click', () => { document.querySelector('[data-view="history"]').classList.remove('active'); document.querySelector('[data-view="workspace"]').classList.add('active'); $('topic').focus({ preventScroll: true }); });
+document.querySelector('[data-view="history"]').addEventListener('click', () => { document.querySelector('[data-view="workspace"]').classList.remove('active'); document.querySelector('[data-view="history"]').classList.add('active'); $('history').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+$('asrProvider').addEventListener('change', syncSettingsVisibility);
+$('minutesProvider').addEventListener('change', syncSettingsVisibility);
+document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => hideDialog(button.dataset.close)));
+document.querySelectorAll('.dialog-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => { if (event.target === backdrop) hideDialog(backdrop.id); }));
+document.addEventListener('keydown', event => { if (event.key === 'Escape') document.querySelectorAll('.dialog-backdrop:not([hidden])').forEach(dialog => hideDialog(dialog.id)); });
+$('settingsForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('saveSettings');
+  const message = $('settingsMessage');
+  button.disabled = true;
+  message.textContent = '正在保存…';
+  const payload = {
+    asr_provider: $('asrProvider').value,
+    minutes_provider: $('minutesProvider').value,
+    local_model: $('localModel').value,
+    base_url: $('baseUrl').value.trim() || 'https://api.openai.com/v1',
+    asr_model: $('asrModel').value.trim() || 'whisper-1',
+    minutes_model: $('minutesModel').value.trim() || 'gpt-4o-mini',
+    api_key: $('apiKey').value.trim() || null,
+    remove_api_key: $('removeKey').checked,
+  };
+  try {
+    const response = await fetch('/api/settings/models', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || '保存失败');
+    state.settings = result;
+    $('apiKey').value = '';
+    $('apiKey').placeholder = result.api_key_configured ? '已保存密钥；留空则保持不变' : '粘贴服务商提供的密钥';
+    $('keyStatus').textContent = result.api_key_configured ? '已在本机配置' : '尚未配置';
+    $('removeKey').checked = false;
+    syncSettingsVisibility();
+    updateModeLabels();
+    message.textContent = '设置已保存';
+    toast('模型设置已保存');
+    setTimeout(() => hideDialog('settingsDialog'), 500);
+  } catch (error) {
+    message.textContent = error.message;
+  } finally { button.disabled = false; }
+});
 $('transcript').addEventListener('input', () => { $('charCount').textContent = `${$('transcript').value.length} 字`; });
 $('sampleButton').addEventListener('click', () => { if (state.recording || state.finalizing) return toast('请先等待转写完成'); $('topic').value = '移动端产品迭代周会'; $('participants').value = '张敏、李强、测试组'; setTranscript(sample); toast('已载入示例会议记录'); });
 $('generateButton').addEventListener('click', generate);
@@ -159,4 +263,4 @@ $('newMeeting').addEventListener('click', () => { if (state.recording || state.f
 $('history').addEventListener('click', async event => { const button = event.target.closest('[data-id]'); if (!button || state.recording || state.finalizing) return; try { const response = await fetch(`/api/meetings/${button.dataset.id}`); if (!response.ok) throw new Error('加载失败'); const data = await response.json(); $('topic').value = data.topic; $('date').value = data.date.replace(' ', 'T').slice(0, 16); $('participants').value = data.participants; setTranscript(data.transcript); renderMinutes(data); } catch (error) { toast(error.message); } });
 $('date').value = dateValue();
 refreshHistory();
-fetch('/api/health').then(r => r.json()).then(data => { $('serviceStatus').textContent = data.ok ? `服务在线 · ${data.ai_summary ? 'AI 纪要' : '本地纪要'}` : '服务异常'; }).catch(() => { $('serviceStatus').textContent = '服务异常'; });
+loadSettings().catch(() => { $('serviceStatus').textContent = '服务异常'; });

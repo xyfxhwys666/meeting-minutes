@@ -3,22 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6f6">
   <title>会记 · 智能会议纪要</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css">
-  <link rel="stylesheet" href="/static/icons.css">
+  <link rel="stylesheet" href="/static/styles.css?v=20261216.2">
+  <link rel="stylesheet" href="/static/responsive.css?v=20261216.2">
+  <link rel="stylesheet" href="/static/icons.css?v=20261216.2">
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">会</span><div><strong>会记</strong><small>智能会议纪要</small></div></div>
-      <button class="new-meeting" id="newMeeting" type="button"><img src="/static/icons/plus.svg" alt="" aria-hidden="true"> 新建会议</button>
-      <div class="sidebar-label">最近会议</div>
+      <a class="brand" href="/" aria-label="会记首页"><span class="brand-mark">会</span><span><strong>会记</strong><small>智能会议纪要</small></span></a>
+      <button class="new-meeting" id="newMeeting" type="button"><img src="/static/icons/plus.svg" alt="" aria-hidden="true">新建会议</button>
+      <nav class="side-nav" aria-label="主导航">
+        <span class="sidebar-label">工作空间</span>
+        <button class="nav-item active" type="button" data-view="workspace"><img src="/static/icons/mic.svg" alt="">录音与纪要</button>
+        <button class="nav-item" type="button" data-view="history"><img src="/static/icons/notes.svg" alt="">最近会议</button>
+      </nav>
+      <div class="sidebar-label recent-label">最近记录</div>
       <div id="history" class="history"></div>
-      <div class="sidebar-foot">语音实时转写 · 结构化整理</div>
+      <div class="sidebar-bottom">
+        <div class="mode-indicator"><span class="mode-dot"></span><span id="serviceStatus">服务检测中</span></div>
+        <button class="settings-link" id="openSettings" type="button"><img src="/static/icons/settings.svg" alt="">模型与密钥设置</button>
+      </div>
     </aside>
     <main class="main">
-      <header class="topbar"><div><span class="eyebrow">WORKSPACE / MEETING</span><h1>会议工作台</h1></div><span id="serviceStatus" class="service-status">服务检测中</span></header>
+      <header class="topbar">
+        <div><span class="eyebrow">MEETING WORKSPACE</span><h1>会议记录</h1><p class="page-subtitle">录下讨论，整理成清晰可执行的会议纪要。</p></div>
+        <div class="top-actions"><span class="local-badge"><span class="mode-dot"></span><span id="modeLabel">本地处理</span></span><button class="icon-button settings-button" id="openSettingsTop" type="button" title="模型设置" aria-label="模型设置"><img src="/static/icons/settings.svg" alt=""></button></div>
+      </header>
       <section class="meeting-meta" aria-label="会议信息">
         <label>会议主题<input id="topic" type="text" maxlength="120" placeholder="例如：产品迭代周会"></label>
         <label>会议时间<input id="date" type="datetime-local"></label>
@@ -41,6 +54,40 @@
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
     </main>
   </div>
-  <script src="/static/app.js"></script>
+
+  <div class="dialog-backdrop" id="recordDialog" hidden>
+    <section class="dialog record-dialog" role="dialog" aria-modal="true" aria-labelledby="recordDialogTitle">
+      <button class="dialog-close" type="button" data-close="recordDialog" aria-label="关闭">×</button>
+      <div class="dialog-heading"><span class="dialog-icon"><img src="/static/icons/mic.svg" alt=""></span><div><h2 id="recordDialogTitle">开始录音</h2><p>确认会议名称后开始采集麦克风声音。</p></div></div>
+      <label class="field-label" for="recordTitle">会议标题</label>
+      <input class="dialog-input" id="recordTitle" type="text" maxlength="120" placeholder="未命名会议">
+      <div class="field-label source-label">声音来源</div>
+      <div class="source-option selected"><span class="source-icon"><img src="/static/icons/mic.svg" alt=""></span><span><strong>麦克风</strong><small>录入讲话声音与周围环境音</small></span><span class="selected-mark">✓</span></div>
+      <div class="record-note">音频在本机处理。若在模型设置中启用云端转写，录音片段会发送到你配置的服务。</div>
+      <div class="dialog-footer"><button class="text-button" id="recordDialogSettings" type="button">高级设置</button><button class="primary-button start-now" id="startNow" type="button"><span class="record-dot"></span>开始录音</button></div>
+    </section>
+  </div>
+
+  <div class="dialog-backdrop" id="settingsDialog" hidden>
+    <section class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <button class="dialog-close" type="button" data-close="settingsDialog" aria-label="关闭">×</button>
+      <div class="dialog-heading"><span class="dialog-icon"><img src="/static/icons/settings.svg" alt=""></span><div><h2 id="settingsTitle">模型与密钥设置</h2><p>为语音转写和会议纪要分别选择处理方式。</p></div></div>
+      <form id="settingsForm">
+        <div class="setting-row"><div><label for="asrProvider">语音转写</label><small>本地处理无需密钥；云端识别需兼容 OpenAI 音频接口</small></div><select id="asrProvider"><option value="local">本地 Whisper</option><option value="cloud">云端模型</option></select></div>
+        <div class="setting-row nested-setting" id="localModelRow"><div><label for="localModel">本地模型</label><small>模型越大通常越准确，也需要更多内存和时间</small></div><select id="localModel"><option value="tiny">Tiny · 最快</option><option value="base">Base · 快速</option><option value="small">Small · 推荐</option><option value="medium">Medium · 更准确</option><option value="large-v3-turbo">Large v3 Turbo · 高精度</option><option value="large-v3">Large v3 · 最高精度</option></select></div>
+        <div class="setting-row"><div><label for="minutesProvider">会议纪要</label><small>云端语言模型更擅长总结上下文和提取行动项</small></div><select id="minutesProvider"><option value="local">本地规则整理</option><option value="cloud">云端语言模型</option></select></div>
+        <div class="cloud-settings" id="cloudSettings" hidden>
+          <label class="field-label" for="baseUrl">兼容接口地址</label><input class="dialog-input" id="baseUrl" type="url" placeholder="https://api.openai.com/v1">
+          <label class="field-label" for="apiKey">API 密钥 <span id="keyStatus" class="key-status"></span></label><input class="dialog-input" id="apiKey" type="password" autocomplete="new-password" placeholder="粘贴服务商提供的密钥">
+          <p class="security-note">密钥仅保存在这台电脑的本地配置文件中，不会显示在页面或提交到 GitHub。</p>
+          <div class="model-fields"><label><span>云端转写模型</span><input class="dialog-input" id="asrModel" type="text" placeholder="whisper-1"></label><label><span>云端纪要模型</span><input class="dialog-input" id="minutesModel" type="text" placeholder="gpt-4o-mini"></label></div>
+          <label class="remove-key"><input id="removeKey" type="checkbox">删除本机保存的密钥</label>
+        </div>
+        <div class="settings-message" id="settingsMessage" role="status"></div>
+        <div class="dialog-footer settings-footer"><button class="secondary-button" type="button" data-close="settingsDialog">取消</button><button class="primary-button" id="saveSettings" type="submit">保存设置</button></div>
+      </form>
+    </section>
+  </div>
+  <script src="/static/app.js?v=20261216.2"></script>
 </body>
 </html>

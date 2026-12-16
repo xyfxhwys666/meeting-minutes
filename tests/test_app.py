@@ -1,3 +1,4 @@
+import asyncio
 import io
 import tempfile
 import unittest
@@ -10,16 +11,49 @@ from fastapi.testclient import TestClient
 import app as meeting_app
 
 
+class StubResponse:
+    def __init__(self, status_code, payload, text=""):
+        self.status_code = status_code
+        self.payload = payload
+        self.text = text
+
+    def json(self):
+        return self.payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise meeting_app.httpx.HTTPStatusError("request failed", request=None, response=None)
+
+
+class StubAsyncClient:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    async def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return next(self.responses)
+
+
 class MeetingFlowTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.db_patch = patch.object(meeting_app, "DB_PATH", Path(self.directory.name) / "test.db")
         self.db_patch.start()
+        self.settings_patch = patch.object(meeting_app, "SETTINGS_PATH", Path(self.directory.name) / "settings.json")
+        self.settings_patch.start()
         self.client = TestClient(meeting_app.app)
         self.client.__enter__()
 
     def tearDown(self):
         self.client.__exit__(None, None, None)
+        self.settings_patch.stop()
         self.db_patch.stop()
         self.directory.cleanup()
 
@@ -52,6 +86,62 @@ class MeetingFlowTests(unittest.TestCase):
     def test_empty_transcript_rejected(self):
         response = self.client.post("/api/meetings", json={"transcript": "   "})
         self.assertEqual(response.status_code, 422)
+
+    def test_model_settings_save_key_without_returning_it(self):
+        response = self.client.put("/api/settings/models", json={
+            "asr_provider": "cloud", "minutes_provider": "cloud", "local_model": "small",
+            "api_key": "sk-test-secret", "base_url": "https://example.test/v1",
+            "asr_model": "whisper-1", "minutes_model": "gpt-4o-mini",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["api_key_configured"])
+        self.assertNotIn("sk-test-secret", response.text)
+        self.assertEqual(meeting_app.load_model_settings()["api_key"], "sk-test-secret")
+
+    def test_cloud_provider_requires_an_api_key(self):
+        response = self.client.put("/api/settings/models", json={
+            "asr_provider": "local", "minutes_provider": "cloud", "local_model": "small",
+            "base_url": "https://example.test/v1", "asr_model": "whisper-1", "minutes_model": "test-model",
+        })
+        self.assertEqual(response.status_code, 422)
+
+    def test_settings_endpoint_never_returns_saved_key(self):
+        meeting_app.save_model_settings({
+            "asr_provider": "local", "minutes_provider": "local", "local_model": "small",
+            "api_key": "sk-private", "base_url": "https://example.test/v1",
+            "asr_model": "whisper-1", "minutes_model": "test-model",
+        })
+        response = self.client.get("/api/settings/models")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["api_key_configured"])
+        self.assertNotIn("sk-private", response.text)
+
+    def test_cloud_minutes_retries_without_unsupported_json_mode(self):
+        meeting_app.save_model_settings({
+            "asr_provider": "local", "minutes_provider": "cloud", "local_model": "small",
+            "api_key": "sk-test", "base_url": "https://example.test/v1",
+            "asr_model": "whisper-1", "minutes_model": "test-model",
+        })
+        client = StubAsyncClient([
+            StubResponse(400, {}, "response_format is not supported"),
+            StubResponse(200, {"choices": [{"message": {"content": (
+                '```json\n{"summary":"确认周五发布","points":[],"decisions":["周五发布"],"actions":[]}\n```'
+            )}}]}),
+        ])
+        with patch.object(meeting_app.httpx, "AsyncClient", return_value=client):
+            minutes = asyncio.run(meeting_app.generate_minutes(meeting_app.MeetingInput(transcript="大家决定周五发布。")))
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("response_format", client.calls[0][1]["json"])
+        self.assertNotIn("response_format", client.calls[1][1]["json"])
+        self.assertEqual(minutes.decisions, ["周五发布"])
+
+    def test_large_v3_turbo_model_can_be_selected(self):
+        response = self.client.put("/api/settings/models", json={
+            "asr_provider": "local", "minutes_provider": "local", "local_model": "large-v3-turbo",
+            "base_url": "https://example.test/v1", "asr_model": "whisper-1", "minutes_model": "test-model",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["local_model"], "large-v3-turbo")
 
     def test_audio_websocket_returns_final_transcript(self):
         with patch.object(meeting_app, "get_model", new=AsyncMock(return_value=object())), \

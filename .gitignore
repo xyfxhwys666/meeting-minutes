@@ -3,4 +3,6 @@ __pycache__/
 *.pyc
 meetings.db
 .env
+.local-settings.json
+.local-settings.json.tmp
 .playwright-cli/
