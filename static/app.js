@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const state = { ws: null, streams: [], context: null, node: null, sources: [], mixer: null, started: 0, interval: null, finalizationTimer: null, draftTimer: null, draftSave: Promise.resolve(), draftRevision: 0, workspaceVersion: 0, dirty: false, meetingId: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
+const state = { ws: null, streams: [], context: null, node: null, sources: [], mixer: null, started: 0, interval: null, finalizationTimer: null, draftTimer: null, draftSave: Promise.resolve(), draftRevision: 0, workspaceVersion: 0, dirty: false, meetingId: null, recording: false, finalizing: false, refining: false, transcriptPrefix: '', minutes: null, settings: null };
 const sample = "主持人：今天讨论新版移动端上线安排。产品页面已经完成初稿，用户测试反馈登录流程步骤偏多。张敏建议保留短信登录，并在首页增加最近使用入口。大家同意优先解决登录流程，决定本周五前完成新版交互稿。由张敏负责交互稿，周五前提交给研发。李强负责接口联调，下周一完成。测试组准备回归用例，下周二开始验证。下次会议再确认正式上线日期。";
 let toastTimer;
 
@@ -148,6 +148,7 @@ async function refreshHistory() {
 }
 
 async function startRecording() {
+  if (state.refining) { toast('请等待 AI 校正完成'); return; }
   if (state.finalizing) return;
   if (!state.recording && !state.confirmedStart) {
     $('recordTitle').value = $('topic').value.trim();
@@ -189,6 +190,7 @@ async function startRecording() {
           $('transcript').readOnly = false;
           $('recordButton').disabled = false;
           state.ws?.close();
+          void autoRefineTranscript();
         }
       } else if (message.type === 'status') $('liveStatus').textContent = message.message;
       else if (message.type === 'error') { toast(message.message); $('liveStatus').textContent = '转写出错'; }
@@ -292,13 +294,18 @@ async function generate() {
   finally { button.disabled = false; button.textContent = '生成纪要'; }
 }
 
-async function refineTranscript() {
+async function refineTranscript({ automatic = false } = {}) {
   if (state.recording || state.finalizing) { toast('请等待录音转写完成'); return; }
+  if (state.refining) return;
   const transcript = $('transcript').value.trim();
   if (!transcript) { toast('请先录音或输入转写文本'); return; }
+  const providerNames = { deepseek: 'DeepSeek', openai: 'OpenAI', aliyun: '阿里云百炼', custom: '云端模型' };
+  const providerName = providerNames[state.settings?.cloud_provider] || '云端 AI';
   const button = $('refineTranscript');
+  state.refining = true;
   button.disabled = true;
   button.textContent = 'AI 校正中…';
+  if (automatic) $('recordButton').disabled = true;
   $('transcript').readOnly = true;
   try {
     const response = await fetch('/api/transcript/refine', {
@@ -309,12 +316,35 @@ async function refineTranscript() {
     if (!response.ok) throw new Error(result.detail || 'AI 校正失败');
     if ($('transcript').value.trim() !== transcript) throw new Error('转写内容已变化，请重新校正');
     setTranscript(result.transcript);
-    toast('AI 校正完成，请核对专有名词和数字');
-  } catch (error) { toast(error.message); }
+    $('liveStatus').textContent = 'AI 校正完成，请核对专有名词和数字';
+    toast(automatic ? `转写完成，${providerName} 已校正，请核对专有名词和数字` : 'AI 校正完成，请核对专有名词和数字');
+  } catch (error) {
+    $('liveStatus').textContent = automatic ? 'AI 校正失败，已保留原始转写' : $('liveStatus').textContent;
+    toast(automatic ? `${providerName} 校正失败，已保留原文：${error.message}` : error.message);
+  }
   finally {
     $('transcript').readOnly = false;
     button.disabled = false;
     button.textContent = 'AI 校正转写';
+    state.refining = false;
+    if (automatic) $('recordButton').disabled = false;
+  }
+}
+
+async function autoRefineTranscript() {
+  $('recordButton').disabled = true;
+  try {
+    if (!state.settings) await loadSettings();
+    if (state.settings?.minutes_provider === 'cloud' && state.settings.api_key_configured) {
+      await refineTranscript({ automatic: true });
+      $('recordButton').disabled = false;
+    } else {
+      $('recordButton').disabled = false;
+    }
+  } catch (error) {
+    $('liveStatus').textContent = 'AI 校正失败，已保留原始转写';
+    toast(`自动 AI 校正失败，已保留原文：${error.message}`);
+    $('recordButton').disabled = false;
   }
 }
 
