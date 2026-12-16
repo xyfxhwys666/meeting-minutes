@@ -63,7 +63,7 @@ _loaded_model_name = None
 _model_lock = asyncio.Lock()
 _settings_lock = threading.RLock()
 
-app = FastAPI(title="智能会议纪要")
+app = FastAPI(title="智能 AI 会议纪要")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -72,6 +72,10 @@ class MeetingInput(BaseModel):
     topic: str = Field(default="未命名会议", max_length=120)
     date: str = Field(default="", max_length=50)
     participants: str = Field(default="", max_length=500)
+    transcript: str = Field(min_length=1, max_length=100_000)
+
+
+class TranscriptRefineInput(BaseModel):
     transcript: str = Field(min_length=1, max_length=100_000)
 
 
@@ -339,6 +343,16 @@ def clean_transcript(text: str) -> str:
         cleaned = cleaned.replace(phrase, "")
     cleaned = re.sub(r"[ \t]+", " ", cleaned)
     cleaned = re.sub(r"[ \t]*\n[ \t]*", "\n", cleaned)
+    parts = re.split(r"(?<=[。！？!?；;\n])", cleaned)
+    deduplicated = []
+    previous = ""
+    for part in parts:
+        normalized = re.sub(r"[\W_]+", "", part, flags=re.UNICODE)
+        if len(normalized) >= 6 and normalized == previous:
+            continue
+        deduplicated.append(part)
+        previous = normalized
+    cleaned = "".join(deduplicated)
     # A short repeated phrase is usually a chunk boundary or silence hallucination.
     # Keep the first occurrence while leaving legitimate longer speech untouched.
     cleaned = re.sub(r"([^。！？!?\n]{4,32})(?:[。！？!?]?[ \t\n]*)\1(?=。|！|？|!|\?|\n|$)", r"\1", cleaned)
@@ -352,11 +366,50 @@ def append_transcript(current: str, incoming: str) -> str:
         return incoming
     if not incoming:
         return current
-    max_overlap = min(len(current), len(incoming), 120)
+    def normalized_positions(value):
+        return [(char, index) for index, char in enumerate(value)
+                if char.isalnum() or "\u4e00" <= char <= "\u9fff"]
+
+    current_norm = normalized_positions(current)[-160:]
+    incoming_norm = normalized_positions(incoming)[:160]
+    max_overlap = min(len(current_norm), len(incoming_norm))
     for size in range(max_overlap, 2, -1):
-        if current[-size:] == incoming[:size]:
-            return current + incoming[size:]
+        if [char for char, _ in current_norm[-size:]] == [char for char, _ in incoming_norm[:size]]:
+            cut = incoming_norm[size - 1][1] + 1
+            return current.rstrip() + incoming[cut:]
     return current.rstrip() + "\n" + incoming
+
+
+@app.post("/api/transcript/refine")
+async def refine_transcript(data: TranscriptRefineInput):
+    settings = load_model_settings()
+    if not settings["api_key"]:
+        raise HTTPException(400, "请先在模型与密钥设置中配置云端模型密钥")
+    prompt = (
+        "请校对下面的中文语音识别文本，只修正有把握的同音错字、明显识别错误、标点和相邻重复。"
+        "严格保留原文的事实、数字、姓名、语气和顺序；不总结、不扩写、不补充任何原文没有的信息。"
+        "对不确定的词保留原样。只输出校对后的完整文本，不要说明、标题或引号。\n"
+        "待校对文本：\n<transcript>\n" + data.transcript + "\n</transcript>"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            response = await client.post(
+                f"{settings['base_url']}/chat/completions",
+                headers={"Authorization": f"Bearer {settings['api_key']}"},
+                json={"model": settings["minutes_model"], "messages": [
+                    {"role": "system", "content": "你是谨慎的中文语音转写校对员。只校正明确的识别错误，不改变事实或文意。"},
+                    {"role": "user", "content": prompt},
+                ]},
+            )
+            response.raise_for_status()
+            refined = response.json()["choices"][0]["message"]["content"].strip()
+        refined = re.sub(r"^```(?:text)?\s*|\s*```$", "", refined, flags=re.IGNORECASE).strip()
+        refined = refined.strip("\"'「」『』")
+        if not refined:
+            raise ValueError("AI 未返回校对文本")
+        return {"transcript": clean_transcript(refined)}
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        raise HTTPException(502, f"AI 校对失败：{exc}") from exc
 
 
 @app.websocket("/api/live")

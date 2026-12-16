@@ -1,3 +1,4 @@
+.transcript-tools { display: flex; align-items: center; gap: 12px; }
 @media (max-width: 760px) and (min-width: 681px) {
   .app-shell { display: block; }
   .sidebar { position: static; height: auto; padding: 11px 14px; display: flex; flex-direction: row; align-items: center; gap: 12px; border-right: 0; border-bottom: 1px solid #e0e5e5; }

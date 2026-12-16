@@ -292,6 +292,32 @@ async function generate() {
   finally { button.disabled = false; button.textContent = '生成纪要'; }
 }
 
+async function refineTranscript() {
+  if (state.recording || state.finalizing) { toast('请等待录音转写完成'); return; }
+  const transcript = $('transcript').value.trim();
+  if (!transcript) { toast('请先录音或输入转写文本'); return; }
+  const button = $('refineTranscript');
+  button.disabled = true;
+  button.textContent = 'AI 校正中…';
+  $('transcript').readOnly = true;
+  try {
+    const response = await fetch('/api/transcript/refine', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ transcript }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'AI 校正失败');
+    if ($('transcript').value.trim() !== transcript) throw new Error('转写内容已变化，请重新校正');
+    setTranscript(result.transcript);
+    toast('AI 校正完成，请核对专有名词和数字');
+  } catch (error) { toast(error.message); }
+  finally {
+    $('transcript').readOnly = false;
+    button.disabled = false;
+    button.textContent = 'AI 校正转写';
+  }
+}
+
 $('recordButton').addEventListener('click', () => state.recording ? stopRecording() : startRecording());
 $('startNow').addEventListener('click', () => {
   const title = $('recordTitle').value.trim();
@@ -360,6 +386,7 @@ $('date').addEventListener('change', markDraftDirty);
 $('participants').addEventListener('input', markDraftDirty);
 $('sampleButton').addEventListener('click', () => { if (state.recording || state.finalizing) return toast('请先等待转写完成'); $('topic').value = '移动端产品迭代周会'; $('participants').value = '张敏、李强、测试组'; setTranscript(sample); toast('已载入示例会议记录'); });
 $('generateButton').addEventListener('click', generate);
+$('refineTranscript').addEventListener('click', refineTranscript);
 $('copyButton').addEventListener('click', async () => { try { await navigator.clipboard.writeText(minutesText(state.minutes)); toast('纪要已复制'); } catch { toast('复制失败，请检查浏览器权限'); } });
 $('exportButton').addEventListener('click', async () => {
   try {

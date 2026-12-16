@@ -261,6 +261,32 @@ class MeetingFlowTests(unittest.TestCase):
         merged = meeting_app.append_transcript("产品计划明天提交", "明天提交测试报告")
         self.assertEqual(merged, "产品计划明天提交测试报告")
 
+    def test_transcript_chunks_merge_when_boundary_punctuation_differs(self):
+        merged = meeting_app.append_transcript("明天提交测试报告，研发确认", "测试报告研发确认后发布")
+        self.assertEqual(merged, "明天提交测试报告，研发确认后发布")
+
+    def test_adjacent_duplicate_sentences_are_removed(self):
+        cleaned = meeting_app.clean_transcript("明天提交测试报告。明天提交测试报告！")
+        self.assertEqual(cleaned, "明天提交测试报告。")
+
+    def test_ai_transcript_refinement_uses_configured_cloud_model(self):
+        meeting_app.save_model_settings({
+            "asr_provider": "local", "minutes_provider": "local", "local_model": "small",
+            "api_key": "sk-test", "base_url": "https://example.test/v1",
+            "asr_model": "whisper-1", "minutes_model": "deepseek-chat",
+        })
+        client = StubAsyncClient([StubResponse(200, {"choices": [{"message": {"content": "明天提交测试报告。"}}]})])
+        with patch.object(meeting_app.httpx, "AsyncClient", return_value=client):
+            response = self.client.post("/api/transcript/refine", json={"transcript": "明天提郊测试报告"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"transcript": "明天提交测试报告。"})
+        self.assertEqual(client.calls[0][1]["json"]["model"], "deepseek-chat")
+        self.assertIn("不补充任何原文没有的信息", client.calls[0][1]["json"]["messages"][1]["content"])
+
+    def test_ai_transcript_refinement_requires_cloud_key(self):
+        response = self.client.post("/api/transcript/refine", json={"transcript": "测试内容"})
+        self.assertEqual(response.status_code, 400)
+
     def test_long_unpunctuated_speech_is_not_copied_into_minutes(self):
         transcript = "所以我可能是我的理由是大叔的手指控理部的所以我在最终点是我们的整体力度" * 12
         response = self.client.post("/api/meetings", json={"transcript": transcript})
