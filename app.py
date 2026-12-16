@@ -24,7 +24,14 @@ DB_PATH = ROOT / "meetings.db"
 MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 MAX_SAMPLES = 16_000 * 60 * 30
 CHUNK_SAMPLES = 16_000 * 15
+CHUNK_STEP_SAMPLES = 16_000 * 13
 SIMPLIFIED = OpenCC("t2s")
+ASR_META_PHRASES = (
+    "请使用简体中文和标点符号转写",
+    "请使用简体中文和标点符号转写。",
+    "以下是普通话会议录音",
+    "以下是普通话会议录音，请使用简体中文",
+)
 _model = None
 _model_lock = asyncio.Lock()
 
@@ -104,11 +111,59 @@ def transcribe_sync(model, samples: np.ndarray) -> str:
         task="transcribe",
         beam_size=5,
         vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 450, "speech_pad_ms": 180},
         condition_on_previous_text=False,
-        initial_prompt="以下是普通话会议录音，请使用简体中文和标点符号转写。",
+        # An initial prompt improves language selection but can be hallucinated as
+        # spoken content on short or silent chunks, so language is specified above
+        # and the prompt is intentionally omitted.
+        temperature=0.0,
+        no_speech_threshold=0.6,
+        log_prob_threshold=-1.0,
+        compression_ratio_threshold=2.4,
     )
-    lines = [SIMPLIFIED.convert(segment.text.strip()) for segment in segments if segment.text.strip()]
-    return "".join(lines).strip()
+    lines = []
+    for segment in segments:
+        text = SIMPLIFIED.convert(segment.text.strip())
+        if not text:
+            continue
+        # VAD normally removes silence, but this extra confidence gate prevents
+        # common Whisper filler hallucinations from entering the transcript.
+        if getattr(segment, "no_speech_prob", 0.0) > 0.82 and getattr(segment, "avg_logprob", 0.0) < -0.65:
+            continue
+        lines.append(text)
+    return clean_transcript("".join(lines))
+
+
+def clean_transcript(text: str) -> str:
+    """Remove ASR metadata leakage and harmless adjacent repetitions."""
+    cleaned = SIMPLIFIED.convert(text or "")
+    cleaned = re.sub(
+        r"请使用\s*简体中文\s*和\s*标点符号\s*转写[。！？!?,，]*",
+        "",
+        cleaned,
+    )
+    for phrase in ASR_META_PHRASES[2:]:
+        cleaned = cleaned.replace(phrase, "")
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r"[ \t]*\n[ \t]*", "\n", cleaned)
+    # A short repeated phrase is usually a chunk boundary or silence hallucination.
+    # Keep the first occurrence while leaving legitimate longer speech untouched.
+    cleaned = re.sub(r"([^。！？!?\n]{4,32})(?:[。！？!?]?[ \t\n]*)\1(?=。|！|？|!|\?|\n|$)", r"\1", cleaned)
+    return cleaned.strip()
+
+
+def append_transcript(current: str, incoming: str) -> str:
+    """Join overlapping ASR windows without repeating their shared words."""
+    incoming = incoming.strip()
+    if not current:
+        return incoming
+    if not incoming:
+        return current
+    max_overlap = min(len(current), len(incoming), 120)
+    for size in range(max_overlap, 2, -1):
+        if current[-size:] == incoming[:size]:
+            return current + incoming[size:]
+    return current.rstrip() + "\n" + incoming
 
 
 @app.websocket("/api/live")
@@ -123,14 +178,16 @@ async def live(websocket: WebSocket):
         while len(pending) >= CHUNK_SAMPLES * 2 or (final and pending):
             length = CHUNK_SAMPLES * 2 if len(pending) >= CHUNK_SAMPLES * 2 else len(pending)
             chunk = bytes(pending[:length])
-            del pending[:length]
+            consumed = CHUNK_STEP_SAMPLES * 2 if length == CHUNK_SAMPLES * 2 else length
+            del pending[:consumed]
             try:
                 await websocket.send_json({"type": "status", "message": "正在识别语音…"})
                 model = await get_model()
                 samples = np.frombuffer(chunk, dtype="<i2").astype(np.float32) / 32768.0
                 text = await asyncio.to_thread(transcribe_sync, model, samples)
                 if text:
-                    transcript_parts.append(text)
+                    merged = append_transcript("".join(transcript_parts), text)
+                    transcript_parts[:] = [merged]
                 await websocket.send_json({"type": "transcript", "transcript": "\n".join(transcript_parts)})
             except Exception as exc:
                 await websocket.send_json({"type": "error", "message": f"语音识别失败：{exc}"})
@@ -172,10 +229,15 @@ async def live(websocket: WebSocket):
 
 def split_sentences(text: str) -> list[str]:
     sentences = []
-    for sentence in re.split(r"[。！？!?；;\n]+", SIMPLIFIED.convert(text)):
+    seen = set()
+    for sentence in re.split(r"[。！？!?；;\n]+", clean_transcript(text)):
         sentence = sentence.strip(" \t-•，,。")
         if not sentence:
             continue
+        key = re.sub(r"\s+", "", sentence)
+        if key in seen:
+            continue
+        seen.add(key)
         if len(sentence) <= 65 or sentence.count("，") + sentence.count(",") < 2:
             sentences.append(sentence)
             continue
@@ -200,15 +262,16 @@ def split_sentences(text: str) -> list[str]:
 
 
 def local_minutes(data: MeetingInput) -> Minutes:
-    sentences = split_sentences(data.transcript)
+    transcript = clean_transcript(data.transcript)
+    sentences = split_sentences(transcript)
     decisions, points, actions = [], [], []
-    if len(data.transcript) > 300 and len(re.findall(r"[。！？!?；;\n]", data.transcript)) < 2:
+    if len(transcript) > 300 and len(re.findall(r"[。！？!?；;\n]", transcript)) < 2:
         return Minutes(
             topic=data.topic.strip() or "未命名会议",
             date=data.date.strip() or datetime.now().strftime("%Y-%m-%d %H:%M"),
             participants=data.participants.strip() or "待补充",
             summary="转写缺少清晰断句，请先校对原文后重新生成纪要。",
-            points=[], decisions=[], actions=[], transcript=data.transcript.strip(),
+            points=[], decisions=[], actions=[], transcript=transcript,
         )
     decision_words = ("决定", "确定", "同意", "通过", "定下来", "达成一致")
     action_words = ("负责", "完成", "跟进", "提交", "准备", "安排", "落实", "验证")
@@ -238,20 +301,21 @@ def local_minutes(data: MeetingInput) -> Minutes:
         participants=data.participants.strip() or "待补充",
         summary="；".join(summary_parts)[:150] or "未识别到明确讨论要点，请核对转写文本。",
         points=points[:6], decisions=decisions[:6], actions=actions[:8],
-        transcript=data.transcript.strip(),
+        transcript=transcript,
     )
 
 
 async def generate_minutes(data: MeetingInput) -> Minutes:
+    cleaned_data = data.model_copy(update={"transcript": clean_transcript(data.transcript)})
     key = os.getenv("OPENAI_API_KEY")
     if not key:
-        return local_minutes(data)
+        return local_minutes(cleaned_data)
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     prompt = (
         "根据会议转写生成准确的中文纪要。只返回 JSON 对象，字段必须是 summary 字符串、"
         "points 字符串数组、decisions 字符串数组、actions 对象数组（task、owner、deadline 字符串）。"
-        "不要编造转写中未出现的人名、决定或期限；无法确定时写待确认。\n转写：" + data.transcript
+        "不要编造转写中未出现的人名、决定或期限；无法确定时写待确认。\n转写：" + cleaned_data.transcript
     )
     try:
         async with httpx.AsyncClient(timeout=60) as client:
@@ -265,7 +329,7 @@ async def generate_minutes(data: MeetingInput) -> Minutes:
             )
             response.raise_for_status()
             result = json.loads(response.json()["choices"][0]["message"]["content"])
-        return Minutes(topic=data.topic.strip() or "未命名会议", date=data.date.strip() or datetime.now().strftime("%Y-%m-%d %H:%M"), participants=data.participants.strip() or "待补充", transcript=data.transcript.strip(), **result)
+        return Minutes(topic=cleaned_data.topic.strip() or "未命名会议", date=cleaned_data.date.strip() or datetime.now().strftime("%Y-%m-%d %H:%M"), participants=cleaned_data.participants.strip() or "待补充", transcript=cleaned_data.transcript, **result)
     except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
         raise HTTPException(502, f"AI 纪要生成失败：{exc}") from exc
 

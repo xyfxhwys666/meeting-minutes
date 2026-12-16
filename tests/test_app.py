@@ -63,6 +63,32 @@ class MeetingFlowTests(unittest.TestCase):
                 self.assertEqual(websocket.receive_json(), {"type": "transcript", "transcript": "测试转写"})
                 self.assertEqual(websocket.receive_json(), {"type": "final", "transcript": "测试转写"})
 
+    def test_audio_websocket_merges_overlapping_windows(self):
+        with patch.object(meeting_app, "get_model", new=AsyncMock(return_value=object())), \
+             patch.object(meeting_app, "transcribe_sync", side_effect=["项目计划明天提交", "明天提交报告"]):
+            with self.client.websocket_connect("/api/live") as websocket:
+                websocket.send_bytes(bytes(16_000 * 16 * 2))
+                websocket.send_text('{"type":"stop"}')
+                final = None
+                while final is None:
+                    message = websocket.receive_json()
+                    if message["type"] == "final":
+                        final = message["transcript"]
+                self.assertEqual(final, "项目计划明天提交报告")
+
+    def test_asr_prompt_leak_is_removed_before_minutes(self):
+        response = self.client.post("/api/meetings", json={
+            "transcript": "请使用简体中文和标点符号转写。请使用简体中文和标点符号转写。我们讨论产品进度。"
+        })
+        self.assertEqual(response.status_code, 200)
+        minutes = response.json()
+        self.assertEqual(minutes["transcript"], "我们讨论产品进度。")
+        self.assertEqual(minutes["points"], ["我们讨论产品进度"])
+
+    def test_transcript_chunks_are_joined_at_their_shared_words(self):
+        merged = meeting_app.append_transcript("产品计划明天提交", "明天提交测试报告")
+        self.assertEqual(merged, "产品计划明天提交测试报告")
+
     def test_long_unpunctuated_speech_is_not_copied_into_minutes(self):
         transcript = "所以我可能是我的理由是大叔的手指控理部的所以我在最终点是我们的整体力度" * 12
         response = self.client.post("/api/meetings", json={"transcript": transcript})
