@@ -90,13 +90,34 @@ class MeetingFlowTests(unittest.TestCase):
     def test_model_settings_save_key_without_returning_it(self):
         response = self.client.put("/api/settings/models", json={
             "asr_provider": "cloud", "minutes_provider": "cloud", "local_model": "small",
+            "cloud_provider": "deepseek",
             "api_key": "sk-test-secret", "base_url": "https://example.test/v1",
             "asr_model": "whisper-1", "minutes_model": "gpt-4o-mini",
         })
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["api_key_configured"])
+        self.assertEqual(response.json()["cloud_provider"], "deepseek")
         self.assertNotIn("sk-test-secret", response.text)
         self.assertEqual(meeting_app.load_model_settings()["api_key"], "sk-test-secret")
+
+    def test_provider_keys_are_saved_independently(self):
+        for provider, key, base_url, model in (
+            ("deepseek", "deepseek-secret", "https://api.deepseek.com/v1", "deepseek-chat"),
+            ("aliyun", "aliyun-secret", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+        ):
+            response = self.client.put("/api/settings/models", json={
+                "asr_provider": "local", "minutes_provider": "cloud", "local_model": "small",
+                "cloud_provider": provider, "api_key": key, "base_url": base_url,
+                "asr_model": "whisper-1", "minutes_model": model,
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(key, response.text)
+
+        settings = meeting_app.load_model_settings()
+        self.assertEqual(settings["cloud_provider"], "aliyun")
+        self.assertEqual(settings["providers"]["deepseek"]["api_key"], "deepseek-secret")
+        self.assertEqual(settings["providers"]["aliyun"]["api_key"], "aliyun-secret")
+        self.assertTrue(settings["providers"]["deepseek"]["base_url"].startswith("https://api.deepseek.com"))
 
     def test_cloud_provider_requires_an_api_key(self):
         response = self.client.put("/api/settings/models", json={

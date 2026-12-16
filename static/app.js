@@ -50,6 +50,17 @@ function syncSettingsVisibility() {
   $('cloudSettings').hidden = !(asrCloud || minutesCloud || state.settings?.api_key_configured);
 }
 
+function applyProviderProfile(provider) {
+  const profile = state.settings?.providers?.[provider];
+  if (!profile) return;
+  $('baseUrl').value = profile.base_url;
+  $('asrModel').value = profile.asr_model;
+  $('minutesModel').value = profile.minutes_model;
+  $('apiKey').value = '';
+  $('apiKey').placeholder = profile.api_key_configured ? '已保存密钥；留空则保持不变' : '粘贴服务商提供的密钥';
+  $('keyStatus').textContent = profile.api_key_configured ? '已在本机配置' : '尚未配置';
+}
+
 async function loadSettings() {
   const response = await fetch('/api/settings/models');
   if (!response.ok) throw new Error('读取模型配置失败');
@@ -58,12 +69,8 @@ async function loadSettings() {
   $('asrProvider').value = settings.asr_provider;
   $('minutesProvider').value = settings.minutes_provider;
   $('localModel').value = settings.local_model;
-  $('baseUrl').value = settings.base_url;
-  $('asrModel').value = settings.asr_model;
-  $('minutesModel').value = settings.minutes_model;
-  $('apiKey').value = '';
-  $('apiKey').placeholder = settings.api_key_configured ? '已保存密钥；留空则保持不变' : '粘贴服务商提供的密钥';
-  $('keyStatus').textContent = settings.api_key_configured ? '已在本机配置' : '尚未配置';
+  $('cloudProvider').value = settings.cloud_provider;
+  applyProviderProfile(settings.cloud_provider);
   $('removeKey').checked = false;
   syncSettingsVisibility();
   updateModeLabels();
@@ -209,6 +216,7 @@ document.querySelector('[data-view="workspace"]').addEventListener('click', () =
 document.querySelector('[data-view="history"]').addEventListener('click', () => { document.querySelector('[data-view="workspace"]').classList.remove('active'); document.querySelector('[data-view="history"]').classList.add('active'); $('history').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
 $('asrProvider').addEventListener('change', syncSettingsVisibility);
 $('minutesProvider').addEventListener('change', syncSettingsVisibility);
+$('cloudProvider').addEventListener('change', event => applyProviderProfile(event.target.value));
 document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => hideDialog(button.dataset.close)));
 document.querySelectorAll('.dialog-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => { if (event.target === backdrop) hideDialog(backdrop.id); }));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') document.querySelectorAll('.dialog-backdrop:not([hidden])').forEach(dialog => hideDialog(dialog.id)); });
@@ -222,6 +230,7 @@ $('settingsForm').addEventListener('submit', async event => {
     asr_provider: $('asrProvider').value,
     minutes_provider: $('minutesProvider').value,
     local_model: $('localModel').value,
+    cloud_provider: $('cloudProvider').value,
     base_url: $('baseUrl').value.trim() || 'https://api.openai.com/v1',
     asr_model: $('asrModel').value.trim() || 'whisper-1',
     minutes_model: $('minutesModel').value.trim() || 'gpt-4o-mini',

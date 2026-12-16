@@ -29,6 +29,23 @@ MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 MAX_SAMPLES = 16_000 * 60 * 30
 CHUNK_SAMPLES = 16_000 * 15
 CHUNK_STEP_SAMPLES = 16_000 * 13
+PROVIDER_DEFAULTS = {
+    "deepseek": {
+        "base_url": "https://api.deepseek.com/v1",
+        "asr_model": "whisper-1",
+        "minutes_model": "deepseek-chat",
+    },
+    "aliyun": {
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "asr_model": "whisper-1",
+        "minutes_model": "qwen-plus",
+    },
+    "custom": {
+        "base_url": "https://api.openai.com/v1",
+        "asr_model": "whisper-1",
+        "minutes_model": "gpt-4o-mini",
+    },
+}
 SIMPLIFIED = OpenCC("t2s")
 ASR_META_PHRASES = (
     "请使用简体中文和标点符号转写",
@@ -73,6 +90,7 @@ class ModelSettingsInput(BaseModel):
     asr_provider: Literal["local", "cloud"] = "local"
     minutes_provider: Literal["local", "cloud"] = "local"
     local_model: Literal["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"] = MODEL_NAME
+    cloud_provider: Literal["deepseek", "aliyun", "custom"] = "deepseek"
     api_key: str | None = Field(default=None, max_length=500)
     base_url: str = Field(default="https://api.openai.com/v1", max_length=500)
     asr_model: str = Field(default="whisper-1", min_length=1, max_length=120)
@@ -89,6 +107,8 @@ def load_model_settings() -> dict:
         "base_url": os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         "asr_model": os.getenv("OPENAI_ASR_MODEL", "whisper-1"),
         "minutes_model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        "cloud_provider": os.getenv("CLOUD_PROVIDER", "custom"),
+        "providers": {},
     }
     with _settings_lock:
         if SETTINGS_PATH.exists():
@@ -97,11 +117,44 @@ def load_model_settings() -> dict:
                 settings.update({key: value for key, value in saved.items() if key in settings})
             except (OSError, ValueError):
                 pass
+    profiles = settings.get("providers")
+    if not isinstance(profiles, dict):
+        profiles = {}
+    # Preserve the previous single-provider configuration as a custom profile.
+    if not profiles:
+        profiles["custom"] = {
+            "api_key": settings.get("api_key", ""),
+            "base_url": settings.get("base_url", PROVIDER_DEFAULTS["custom"]["base_url"]),
+            "asr_model": settings.get("asr_model", "whisper-1"),
+            "minutes_model": settings.get("minutes_model", "gpt-4o-mini"),
+        }
+    for provider, defaults in PROVIDER_DEFAULTS.items():
+        profile = profiles.setdefault(provider, {})
+        for key, value in defaults.items():
+            profile.setdefault(key, value)
+        profile.setdefault("api_key", "")
+    active_provider = settings.get("cloud_provider", "custom")
+    if active_provider not in PROVIDER_DEFAULTS:
+        active_provider = "custom"
+    active = profiles[active_provider]
+    settings["providers"] = profiles
+    settings["cloud_provider"] = active_provider
+    settings.update({key: active[key] for key in ("api_key", "base_url", "asr_model", "minutes_model")})
     return settings
 
 
 def public_model_settings(settings: dict | None = None) -> dict:
     settings = settings or load_model_settings()
+    profiles = {
+        provider: {
+            "base_url": profile["base_url"],
+            "asr_model": profile["asr_model"],
+            "minutes_model": profile["minutes_model"],
+            "api_key_configured": bool(profile.get("api_key")),
+        }
+        for provider, profile in settings["providers"].items()
+        if provider in PROVIDER_DEFAULTS
+    }
     return {
         "asr_provider": settings["asr_provider"],
         "minutes_provider": settings["minutes_provider"],
@@ -110,6 +163,8 @@ def public_model_settings(settings: dict | None = None) -> dict:
         "asr_model": settings["asr_model"],
         "minutes_model": settings["minutes_model"],
         "api_key_configured": bool(settings["api_key"]),
+        "cloud_provider": settings["cloud_provider"],
+        "providers": profiles,
     }
 
 
@@ -167,24 +222,31 @@ def get_settings_models():
 @app.put("/api/settings/models")
 def put_settings_models(data: ModelSettingsInput):
     settings = load_model_settings()
+    provider = data.cloud_provider
+    profile = settings["providers"].setdefault(provider, dict(PROVIDER_DEFAULTS[provider]))
+    profile.setdefault("api_key", "")
     if data.remove_api_key:
-        settings["api_key"] = ""
+        profile["api_key"] = ""
     elif data.api_key:
-        settings["api_key"] = data.api_key.strip()
-    settings.update({
-        "asr_provider": data.asr_provider,
-        "minutes_provider": data.minutes_provider,
-        "local_model": data.local_model,
+        profile["api_key"] = data.api_key.strip()
+    profile.update({
         "base_url": data.base_url.strip().rstrip("/"),
         "asr_model": data.asr_model.strip(),
         "minutes_model": data.minutes_model.strip(),
     })
-    if not settings["base_url"].startswith(("https://", "http://")):
+    settings.update({
+        "asr_provider": data.asr_provider,
+        "minutes_provider": data.minutes_provider,
+        "local_model": data.local_model,
+        "cloud_provider": provider,
+        "providers": settings["providers"],
+    })
+    if not profile["base_url"].startswith(("https://", "http://")):
         raise HTTPException(422, "接口地址必须以 http:// 或 https:// 开头")
-    if (data.asr_provider == "cloud" or data.minutes_provider == "cloud") and not settings["api_key"]:
+    if (data.asr_provider == "cloud" or data.minutes_provider == "cloud") and not profile["api_key"]:
         raise HTTPException(422, "选择云端模型前，请先填写 API 密钥")
     save_model_settings(settings)
-    return public_model_settings(settings)
+    return public_model_settings(load_model_settings())
 
 
 async def get_model(model_name: str | None = None):

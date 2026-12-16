@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#f5f6f6">
   <title>会记 · 智能会议纪要</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css?v=20261216.2">
-  <link rel="stylesheet" href="/static/responsive.css?v=20261216.2">
-  <link rel="stylesheet" href="/static/icons.css?v=20261216.2">
+  <link rel="stylesheet" href="/static/styles.css?v=20261216.3">
+  <link rel="stylesheet" href="/static/responsive.css?v=20261216.3">
+  <link rel="stylesheet" href="/static/icons.css?v=20261216.3">
 </head>
 <body>
   <div class="app-shell">
@@ -77,6 +77,7 @@
         <div class="setting-row nested-setting" id="localModelRow"><div><label for="localModel">本地模型</label><small>模型越大通常越准确，也需要更多内存和时间</small></div><select id="localModel"><option value="tiny">Tiny · 最快</option><option value="base">Base · 快速</option><option value="small">Small · 推荐</option><option value="medium">Medium · 更准确</option><option value="large-v3-turbo">Large v3 Turbo · 高精度</option><option value="large-v3">Large v3 · 最高精度</option></select></div>
         <div class="setting-row"><div><label for="minutesProvider">会议纪要</label><small>云端语言模型更擅长总结上下文和提取行动项</small></div><select id="minutesProvider"><option value="local">本地规则整理</option><option value="cloud">云端语言模型</option></select></div>
         <div class="cloud-settings" id="cloudSettings" hidden>
+          <div class="setting-row cloud-provider-row"><div><label for="cloudProvider">云端服务商</label><small>分别保存每个服务商的密钥，可随时切换</small></div><select id="cloudProvider"><option value="deepseek">DeepSeek</option><option value="aliyun">阿里云百炼</option><option value="custom">自定义兼容服务</option></select></div>
           <label class="field-label" for="baseUrl">兼容接口地址</label><input class="dialog-input" id="baseUrl" type="url" placeholder="https://api.openai.com/v1">
           <label class="field-label" for="apiKey">API 密钥 <span id="keyStatus" class="key-status"></span></label><input class="dialog-input" id="apiKey" type="password" autocomplete="new-password" placeholder="粘贴服务商提供的密钥">
           <p class="security-note">密钥仅保存在这台电脑的本地配置文件中，不会显示在页面或提交到 GitHub。</p>
@@ -88,6 +89,6 @@
       </form>
     </section>
   </div>
-  <script src="/static/app.js?v=20261216.2"></script>
+  <script src="/static/app.js?v=20261216.3"></script>
 </body>
 </html>
