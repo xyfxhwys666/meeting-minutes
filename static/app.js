@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const state = { ws: null, streams: [], context: null, node: null, sources: [], mixer: null, started: 0, interval: null, draftTimer: null, draftSave: Promise.resolve(), draftRevision: 0, workspaceVersion: 0, dirty: false, meetingId: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
+const state = { ws: null, streams: [], context: null, node: null, sources: [], mixer: null, started: 0, interval: null, finalizationTimer: null, draftTimer: null, draftSave: Promise.resolve(), draftRevision: 0, workspaceVersion: 0, dirty: false, meetingId: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
 const sample = "主持人：今天讨论新版移动端上线安排。产品页面已经完成初稿，用户测试反馈登录流程步骤偏多。张敏建议保留短信登录，并在首页增加最近使用入口。大家同意优先解决登录流程，决定本周五前完成新版交互稿。由张敏负责交互稿，周五前提交给研发。李强负责接口联调，下周一完成。测试组准备回归用例，下周二开始验证。下次会议再确认正式上线日期。";
 let toastTimer;
 
@@ -162,6 +162,7 @@ async function startRecording() {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode || (useSystemAudio && !navigator.mediaDevices?.getDisplayMedia)) { toast('当前浏览器不支持所选音频采集，请使用最新版桌面版 Chrome 或 Edge'); return; }
   try {
     state.transcriptPrefix = $('transcript').value.trim();
+    clearTimeout(state.finalizationTimer);
     // Request screen sharing before the first await so the browser preserves the user's click gesture.
     state.context = new AudioContext();
     if (useSystemAudio) {
@@ -184,6 +185,7 @@ async function startRecording() {
         setTranscript([state.transcriptPrefix, message.transcript].filter(Boolean).join('\n'));
         $('liveStatus').textContent = message.type === 'final' ? '转写完成' : '转写已更新';
         if (message.type === 'final') {
+          clearTimeout(state.finalizationTimer);
           state.finalizing = false;
           $('transcript').readOnly = false;
           $('recordButton').disabled = false;
@@ -193,10 +195,15 @@ async function startRecording() {
       else if (message.type === 'error') { toast(message.message); $('liveStatus').textContent = '转写出错'; }
     };
     state.ws.onclose = () => {
-      if (state.recording) stopRecording(false);
+      const wasFinalizing = state.finalizing;
+      const wasRecording = state.recording;
+      clearTimeout(state.finalizationTimer);
+      if (wasRecording) stopRecording(false);
       state.finalizing = false;
       $('transcript').readOnly = false;
       $('recordButton').disabled = false;
+      if (wasFinalizing) $('liveStatus').textContent = '转写连接中断，已有内容已保留，请重试';
+      else if (wasRecording) $('liveStatus').textContent = '转写连接已断开，请重新开始';
     };
     await state.context.audioWorklet.addModule('/static/audio-worklet.js?v=20261216.4');
     state.node = new AudioWorkletNode(state.context, 'pcm-processor');
@@ -244,6 +251,14 @@ async function stopRecording(sendStop = true) {
     $('recordButton').disabled = true;
     state.ws.send(JSON.stringify({ type: 'stop' }));
     $('liveStatus').textContent = '正在完成转写';
+    state.finalizationTimer = setTimeout(() => {
+      if (!state.finalizing) return;
+      state.finalizing = false;
+      $('transcript').readOnly = false;
+      $('recordButton').disabled = false;
+      $('liveStatus').textContent = '转写等待超时，已有内容已保留，请重试';
+      state.ws?.close();
+    }, 300000);
   } else state.ws?.close();
   $('recordButton').classList.remove('active');
   $('recordingBadge').classList.remove('active');

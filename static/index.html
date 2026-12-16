@@ -102,7 +102,6 @@
           <div class="setting-row cloud-provider-row"><div><label for="cloudProvider">云端服务商</label><small>分别保存每个服务商的密钥，可随时切换</small></div><select id="cloudProvider"><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="aliyun">阿里云百炼</option><option value="custom">自定义兼容服务</option></select></div>
           <label class="field-label" for="baseUrl">兼容接口地址</label><input class="dialog-input" id="baseUrl" type="url" placeholder="https://api.openai.com/v1">
           <label class="field-label" for="apiKey">API 密钥 <span id="keyStatus" class="key-status"></span></label><input class="dialog-input" id="apiKey" type="password" autocomplete="new-password" placeholder="粘贴服务商提供的密钥">
-          <p class="security-note">密钥仅保存在这台电脑的本地配置文件中，不会显示在页面或提交到 GitHub。</p>
           <div class="model-fields"><label><span>云端转写模型</span><input class="dialog-input" id="asrModel" type="text" placeholder="whisper-1"></label><label><span>云端纪要模型</span><input class="dialog-input" id="minutesModel" type="text" placeholder="gpt-4o-mini"></label></div>
           <label class="remove-key"><input id="removeKey" type="checkbox">删除本机保存的密钥</label>
         </div>
@@ -111,6 +110,6 @@
       </form>
     </section>
   </div>
-  <script src="/static/app.js?v=20261216.8"></script>
+  <script src="/static/app.js?v=20261216.9"></script>
 </body>
 </html>

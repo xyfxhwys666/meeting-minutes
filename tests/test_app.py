@@ -219,6 +219,18 @@ class MeetingFlowTests(unittest.TestCase):
                         final = message["transcript"]
                 self.assertEqual(final, "项目计划明天提交报告")
 
+    def test_audio_websocket_finishes_with_partial_transcript_after_asr_error(self):
+        with patch.object(meeting_app, "get_model", new=AsyncMock(return_value=object())), \
+             patch.object(meeting_app, "transcribe_sync", side_effect=RuntimeError("模型加载失败")):
+            with self.client.websocket_connect("/api/live") as websocket:
+                websocket.send_bytes(bytes(16_000 * 2))
+                websocket.send_text('{"type":"stop"}')
+                messages = []
+                while not any(message["type"] == "final" for message in messages):
+                    messages.append(websocket.receive_json())
+                self.assertTrue(any(message["type"] == "error" for message in messages))
+                self.assertEqual(messages[-1], {"type": "final", "transcript": ""})
+
     def test_asr_prompt_leak_is_removed_before_minutes(self):
         response = self.client.post("/api/meetings", json={
             "transcript": "请使用简体中文和标点符号转写。请使用简体中文和标点符号转写。我们讨论产品进度。"
