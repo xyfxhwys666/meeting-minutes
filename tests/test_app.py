@@ -131,6 +131,7 @@ class MeetingFlowTests(unittest.TestCase):
 
     def test_provider_keys_are_saved_independently(self):
         for provider, key, base_url, model in (
+            ("openai", "openai-secret", "https://api.openai.com/v1", "gpt-4o-mini"),
             ("deepseek", "deepseek-secret", "https://api.deepseek.com/v1", "deepseek-chat"),
             ("aliyun", "aliyun-secret", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
         ):
@@ -144,6 +145,8 @@ class MeetingFlowTests(unittest.TestCase):
 
         settings = meeting_app.load_model_settings()
         self.assertEqual(settings["cloud_provider"], "aliyun")
+        self.assertEqual(settings["providers"]["openai"]["api_key"], "openai-secret")
+        self.assertEqual(settings["providers"]["openai"]["asr_model"], "whisper-1")
         self.assertEqual(settings["providers"]["deepseek"]["api_key"], "deepseek-secret")
         self.assertEqual(settings["providers"]["aliyun"]["api_key"], "aliyun-secret")
         self.assertTrue(settings["providers"]["deepseek"]["base_url"].startswith("https://api.deepseek.com"))

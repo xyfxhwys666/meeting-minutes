@@ -30,6 +30,11 @@ MAX_SAMPLES = 16_000 * 60 * 30
 CHUNK_SAMPLES = 16_000 * 15
 CHUNK_STEP_SAMPLES = 16_000 * 13
 PROVIDER_DEFAULTS = {
+    "openai": {
+        "base_url": "https://api.openai.com/v1",
+        "asr_model": "whisper-1",
+        "minutes_model": "gpt-4o-mini",
+    },
     "deepseek": {
         "base_url": "https://api.deepseek.com/v1",
         "asr_model": "whisper-1",
@@ -99,7 +104,7 @@ class ModelSettingsInput(BaseModel):
     asr_provider: Literal["local", "cloud"] = "local"
     minutes_provider: Literal["local", "cloud"] = "local"
     local_model: Literal["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"] = MODEL_NAME
-    cloud_provider: Literal["deepseek", "aliyun", "custom"] = "deepseek"
+    cloud_provider: Literal["openai", "deepseek", "aliyun", "custom"] = "openai"
     api_key: str | None = Field(default=None, max_length=500)
     base_url: str = Field(default="https://api.openai.com/v1", max_length=500)
     asr_model: str = Field(default="whisper-1", min_length=1, max_length=120)
