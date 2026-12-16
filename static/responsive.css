@@ -3,8 +3,8 @@
   .sidebar { position: static; height: auto; padding: 11px 14px; display: flex; flex-direction: row; align-items: center; gap: 12px; border-right: 0; border-bottom: 1px solid #e0e5e5; }
   .brand { padding: 0; flex: 1; }
   .brand-mark { width: 33px; height: 33px; }
-  .sidebar .new-meeting { width: 39px; height: 36px; font-size: 0; flex: none; }
-  .new-meeting img { width: 17px; height: 17px; }
+  .sidebar .new-meeting { width: auto; height: 36px; padding: 0 12px; font-size: 11px; flex: none; }
+  .new-meeting img { width: 15px; height: 15px; }
   .side-nav, .recent-label, .history, .sidebar-bottom { display: none; }
   .main { padding: 19px 12px 25px; }
   .topbar { margin-bottom: 14px; }
@@ -35,6 +35,8 @@
   .model-fields .dialog-input { height: 39px; }
 }
 @media (max-width: 680px) {
+  .sidebar .new-meeting { width: auto; height: 36px; padding: 0 12px; font-size: 11px; flex: none; }
+  .new-meeting img { width: 15px; height: 15px; }
   .minutes-actions { flex-wrap: wrap; }
   .minutes-actions .primary-button { flex: 1 0 100%; margin-right: 0; }
   .export-format { flex: 1; max-width: none; min-width: 120px; }

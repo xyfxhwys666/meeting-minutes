@@ -126,8 +126,7 @@ function renderMinutes(minutes) {
     <h3>会议摘要</h3><p>${escapeHTML(minutes.summary)}</p>
     <h3>讨论要点</h3>${items(minutes.points)}
     <h3>决策事项</h3>${items(minutes.decisions)}
-    <h3>行动项</h3>${minutes.actions.length ? `<table><thead><tr><th>任务</th><th>负责人</th><th>期限</th></tr></thead><tbody>${minutes.actions.map(a => `<tr><td>${escapeHTML(a.task)}</td><td>${escapeHTML(a.owner)}</td><td>${escapeHTML(a.deadline)}</td></tr>`).join('')}</tbody></table>` : '<p class="none">暂无</p>'}
-    <h3>原始转写</h3><p class="transcript-export">${escapeHTML(minutes.transcript)}</p>`;
+    <h3>行动项</h3>${minutes.actions.length ? `<table><thead><tr><th>任务</th><th>负责人</th><th>期限</th></tr></thead><tbody>${minutes.actions.map(a => `<tr><td>${escapeHTML(a.task)}</td><td>${escapeHTML(a.owner)}</td><td>${escapeHTML(a.deadline)}</td></tr>`).join('')}</tbody></table>` : '<p class="none">暂无</p>'}`;
 }
 
 function minutesText(m) {
@@ -205,6 +204,13 @@ async function startRecording() {
       if (wasFinalizing) $('liveStatus').textContent = '转写连接中断，已有内容已保留，请重试';
       else if (wasRecording) $('liveStatus').textContent = '转写连接已断开，请重新开始';
     };
+    const hotwords = [$('topic').value, $('participants').value]
+      .flatMap(value => value.split(/[、，,;；\s]+/))
+      .map(value => value.trim())
+      .filter(value => value.length > 1)
+      .join(' ')
+      .slice(0, 120);
+    state.ws.send(JSON.stringify({ type: 'context', hotwords }));
     await state.context.audioWorklet.addModule('/static/audio-worklet.js?v=20261216.4');
     state.node = new AudioWorkletNode(state.context, 'pcm-processor');
     state.node.port.onmessage = event => { if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(event.data); };
@@ -363,8 +369,8 @@ $('exportButton').addEventListener('click', async () => {
     if (format === 'txt' || format === 'md') {
       const m = state.minutes;
       const text = format === 'md'
-        ? `# ${m.topic}\n\n- 会议时间：${m.date}\n- 参与人：${m.participants}\n\n## 会议摘要\n\n${m.summary}\n\n## 讨论要点\n\n${m.points.map(x => `- ${x}`).join('\n') || '暂无'}\n\n## 决策事项\n\n${m.decisions.map(x => `- ${x}`).join('\n') || '暂无'}\n\n## 行动项\n\n| 任务 | 负责人 | 期限 |\n| --- | --- | --- |\n${m.actions.map(a => `| ${a.task.replaceAll('|', '\\|')} | ${a.owner.replaceAll('|', '\\|')} | ${a.deadline.replaceAll('|', '\\|')} |`).join('\n') || '| 暂无 | | |'}\n\n## 原始转写\n\n${m.transcript}`
-        : `${minutesText(m)}\n\n原始转写\n${m.transcript}`;
+        ? `# ${m.topic}\n\n- 会议时间：${m.date}\n- 参与人：${m.participants}\n\n## 会议摘要\n\n${m.summary}\n\n## 讨论要点\n\n${m.points.map(x => `- ${x}`).join('\n') || '暂无'}\n\n## 决策事项\n\n${m.decisions.map(x => `- ${x}`).join('\n') || '暂无'}\n\n## 行动项\n\n| 任务 | 负责人 | 期限 |\n| --- | --- | --- |\n${m.actions.map(a => `| ${a.task.replaceAll('|', '\\|')} | ${a.owner.replaceAll('|', '\\|')} | ${a.deadline.replaceAll('|', '\\|')} |`).join('\n') || '| 暂无 | | |'}`
+        : minutesText(m);
       const url = URL.createObjectURL(new Blob(['\ufeff', text], { type: `text/${format};charset=utf-8` }));
       const a = document.createElement('a'); a.href = url; a.download = `${baseName}.${format}`; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);

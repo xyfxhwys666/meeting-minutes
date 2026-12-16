@@ -3,8 +3,9 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
+import numpy as np
 from docx import Document
 from fastapi.testclient import TestClient
 
@@ -81,6 +82,8 @@ class MeetingFlowTests(unittest.TestCase):
         self.assertEqual(export.status_code, 200)
         document = Document(io.BytesIO(export.content))
         self.assertIn("产品周会", [p.text for p in document.paragraphs])
+        self.assertNotIn("原始转写", [p.text for p in document.paragraphs])
+        self.assertNotIn(transcript, [p.text for p in document.paragraphs])
         self.assertEqual(document.tables[0].rows[1].cells[1].text, "张敏")
 
     def test_empty_transcript_rejected(self):
@@ -198,13 +201,27 @@ class MeetingFlowTests(unittest.TestCase):
 
     def test_audio_websocket_returns_final_transcript(self):
         with patch.object(meeting_app, "get_model", new=AsyncMock(return_value=object())), \
-             patch.object(meeting_app, "transcribe_sync", return_value="测试转写"):
+             patch.object(meeting_app, "transcribe_sync", return_value="测试转写") as transcribe:
             with self.client.websocket_connect("/api/live") as websocket:
+                websocket.send_text('{"type":"context","hotwords":"产品周会 张敏"}')
                 websocket.send_bytes(bytes(16_000 * 2))
                 websocket.send_text('{"type":"stop"}')
                 self.assertEqual(websocket.receive_json()["type"], "status")
                 self.assertEqual(websocket.receive_json(), {"type": "transcript", "transcript": "测试转写"})
                 self.assertEqual(websocket.receive_json(), {"type": "final", "transcript": "测试转写"})
+        transcribe.assert_called_once_with(ANY, ANY, "产品周会 张敏")
+
+    def test_local_transcription_uses_higher_accuracy_decoding_and_hotwords(self):
+        class StubModel:
+            def transcribe(self, samples, **kwargs):
+                self.options = kwargs
+                return iter([]), None
+
+        model = StubModel()
+        meeting_app.transcribe_sync(model, np.zeros(16000, dtype=np.float32), "产品周会 张敏")
+        self.assertEqual(model.options["beam_size"], 8)
+        self.assertEqual(model.options["temperature"], (0.0, 0.2, 0.4))
+        self.assertEqual(model.options["hotwords"], "产品周会 张敏")
 
     def test_audio_websocket_merges_overlapping_windows(self):
         with patch.object(meeting_app, "get_model", new=AsyncMock(return_value=object())), \

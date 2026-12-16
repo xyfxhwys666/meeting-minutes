@@ -277,19 +277,17 @@ async def get_model(model_name: str | None = None):
     return _model
 
 
-def transcribe_sync(model, samples: np.ndarray) -> str:
+def transcribe_sync(model, samples: np.ndarray, hotwords: str = "") -> str:
     segments, _ = model.transcribe(
         samples,
         language="zh",
         task="transcribe",
-        beam_size=5,
+        beam_size=8,
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 450, "speech_pad_ms": 180},
         condition_on_previous_text=False,
-        # An initial prompt improves language selection but can be hallucinated as
-        # spoken content on short or silent chunks, so language is specified above
-        # and the prompt is intentionally omitted.
-        temperature=0.0,
+        temperature=(0.0, 0.2, 0.4),
+        hotwords=hotwords or None,
         no_speech_threshold=0.6,
         log_prob_threshold=-1.0,
         compression_ratio_threshold=2.4,
@@ -307,7 +305,7 @@ def transcribe_sync(model, samples: np.ndarray) -> str:
     return clean_transcript("".join(lines))
 
 
-def transcribe_cloud_sync(samples: np.ndarray, settings: dict) -> str:
+def transcribe_cloud_sync(samples: np.ndarray, settings: dict, hotwords: str = "") -> str:
     pcm = np.clip(samples * 32768, -32768, 32767).astype("<i2").tobytes()
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as audio:
@@ -318,7 +316,10 @@ def transcribe_cloud_sync(samples: np.ndarray, settings: dict) -> str:
     response = httpx.post(
         f"{settings['base_url'].rstrip('/')}/audio/transcriptions",
         headers={"Authorization": f"Bearer {settings['api_key']}"},
-        data={"model": settings["asr_model"], "language": "zh", "response_format": "json"},
+        data={
+            "model": settings["asr_model"], "language": "zh", "response_format": "json",
+            **({"prompt": hotwords} if hotwords else {}),
+        },
         files={"file": ("meeting.wav", buffer.getvalue(), "audio/wav")},
         timeout=120,
     )
@@ -364,6 +365,7 @@ async def live(websocket: WebSocket):
     pending = bytearray()
     total_samples = 0
     transcript_parts: list[str] = []
+    hotwords = ""
     worker: asyncio.Task | None = None
 
     async def process(final=False):
@@ -379,10 +381,10 @@ async def live(websocket: WebSocket):
                 if settings["asr_provider"] == "cloud":
                     if not settings["api_key"]:
                         raise ValueError("请先在模型配置中填写 API 密钥")
-                    text = await asyncio.to_thread(transcribe_cloud_sync, samples, settings)
+                    text = await asyncio.to_thread(transcribe_cloud_sync, samples, settings, hotwords)
                 else:
                     model = await get_model(settings["local_model"])
-                    text = await asyncio.to_thread(transcribe_sync, model, samples)
+                    text = await asyncio.to_thread(transcribe_sync, model, samples, hotwords)
                 if text:
                     merged = append_transcript("".join(transcript_parts), text)
                     transcript_parts[:] = [merged]
@@ -411,7 +413,9 @@ async def live(websocket: WebSocket):
                     worker = asyncio.create_task(process())
             elif message.get("text"):
                 data = json.loads(message["text"])
-                if data.get("type") == "stop":
+                if data.get("type") == "context":
+                    hotwords = re.sub(r"\s+", " ", str(data.get("hotwords", ""))).strip()[:120]
+                elif data.get("type") == "stop":
                     if worker:
                         await worker
                     await process(final=True)
@@ -638,8 +642,6 @@ def export_docx(minutes: Minutes):
         for action in minutes.actions:
             for cell, value in zip(table.add_row().cells, (action.task, action.owner, action.deadline)):
                 cell.text = value
-    doc.add_heading("原始转写", level=1)
-    doc.add_paragraph(minutes.transcript)
     buffer = io.BytesIO()
     doc.save(buffer)
     buffer.seek(0)
