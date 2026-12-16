@@ -6,9 +6,10 @@
   <meta name="theme-color" content="#f5f6f6">
   <title>会记 · 智能会议纪要</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css?v=20261216.3">
-  <link rel="stylesheet" href="/static/responsive.css?v=20261216.3">
-  <link rel="stylesheet" href="/static/icons.css?v=20261216.3">
+  <link rel="stylesheet" href="/static/styles.css?v=20261216.5">
+  <link rel="stylesheet" href="/static/responsive.css?v=20261216.5">
+  <link rel="stylesheet" href="/static/icons.css?v=20261216.5">
+  <link rel="stylesheet" href="/static/audio-sources.css?v=20261216.5">
 </head>
 <body>
   <div class="app-shell">
@@ -40,7 +41,7 @@
       <div class="workspace">
         <section class="panel transcript-panel" aria-labelledby="transcriptTitle">
           <div class="panel-heading"><div><div class="section-kicker">01 / CAPTURE</div><h2 id="transcriptTitle">实时转写</h2></div><div id="recordingBadge" class="recording-badge">待开始</div></div>
-          <div class="recorder-bar"><button id="recordButton" class="record-button" type="button"><span class="record-dot"></span><span id="recordText">开始录音</span></button><span class="timer" id="timer">00:00</span><span id="liveStatus" class="live-status">等待麦克风输入</span></div>
+          <div class="recorder-bar"><button id="recordButton" class="record-button" type="button"><span class="record-dot"></span><span id="recordText">开始录音</span></button><span class="timer" id="timer">00:00</span><span id="liveStatus" class="live-status">等待选择音频来源</span></div>
           <label class="transcript-label" for="transcript">转写文本 <span>可编辑校正</span></label>
           <textarea id="transcript" spellcheck="false" placeholder="开始录音后，语音转写将在这里出现。也可以直接粘贴会议记录。"></textarea>
           <div class="transcript-footer"><span id="charCount">0 字</span><button id="sampleButton" class="text-button" type="button">载入示例记录</button></div>
@@ -58,12 +59,25 @@
   <div class="dialog-backdrop" id="recordDialog" hidden>
     <section class="dialog record-dialog" role="dialog" aria-modal="true" aria-labelledby="recordDialogTitle">
       <button class="dialog-close" type="button" data-close="recordDialog" aria-label="关闭">×</button>
-      <div class="dialog-heading"><span class="dialog-icon"><img src="/static/icons/mic.svg" alt=""></span><div><h2 id="recordDialogTitle">开始录音</h2><p>确认会议名称后开始采集麦克风声音。</p></div></div>
+      <div class="dialog-heading"><span class="dialog-icon"><img src="/static/icons/mic.svg" alt=""></span><div><h2 id="recordDialogTitle">开始录音</h2><p>确认会议名称和声音来源后开始录制。</p></div></div>
       <label class="field-label" for="recordTitle">会议标题</label>
       <input class="dialog-input" id="recordTitle" type="text" maxlength="120" placeholder="未命名会议">
       <div class="field-label source-label">声音来源</div>
-      <div class="source-option selected"><span class="source-icon"><img src="/static/icons/mic.svg" alt=""></span><span><strong>麦克风</strong><small>录入讲话声音与周围环境音</small></span><span class="selected-mark">✓</span></div>
-      <div class="record-note">音频在本机处理。若在模型设置中启用云端转写，录音片段会发送到你配置的服务。</div>
+      <div class="source-options">
+        <label class="source-option selected" id="microphoneOption" for="microphoneSource">
+          <input class="source-toggle" id="microphoneSource" type="checkbox" checked>
+          <span class="source-icon"><img src="/static/icons/mic.svg" alt=""></span>
+          <span><strong>麦克风</strong><small>录入讲话声音与周围环境音</small></span>
+          <span class="selected-mark" aria-hidden="true">✓</span>
+        </label>
+        <label class="source-option" id="systemAudioOption" for="systemAudioSource">
+          <input class="source-toggle" id="systemAudioSource" type="checkbox">
+          <span class="source-icon"><img src="/static/icons/audio.svg" alt=""></span>
+          <span><strong>系统音频</strong><small>录入电脑或共享标签页播放的声音</small></span>
+          <span class="selected-mark" aria-hidden="true">✓</span>
+        </label>
+      </div>
+      <div class="record-note">选择系统音频后，请在浏览器共享窗口中选择要录制的屏幕或标签页，并开启共享音频。启用云端转写时，所选声音会发送到你配置的服务。</div>
       <div class="dialog-footer"><button class="text-button" id="recordDialogSettings" type="button">高级设置</button><button class="primary-button start-now" id="startNow" type="button"><span class="record-dot"></span>开始录音</button></div>
     </section>
   </div>
@@ -89,6 +103,6 @@
       </form>
     </section>
   </div>
-  <script src="/static/app.js?v=20261216.3"></script>
+  <script src="/static/app.js?v=20261216.5"></script>
 </body>
 </html>

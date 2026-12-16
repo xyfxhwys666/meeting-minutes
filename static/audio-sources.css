@@ -1,0 +1,12 @@
+.source-options{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.source-option{position:relative;min-width:0;cursor:pointer;border-color:#e2e7e7;background:#fff;transition:border-color .15s,background .15s,box-shadow .15s}
+.source-option:hover{border-color:#e9b38f}
+.source-option:focus-within{outline:2px solid #f2c5a6;outline-offset:2px}
+.source-option.selected{border-color:#e99a68;background:#fff9f4}
+.source-toggle{width:16px;height:16px;flex:none;margin:0;accent-color:#e86b14}
+.source-icon{flex:none}
+.source-option>span:nth-of-type(2){min-width:0}
+.source-option small{line-height:1.5}
+.selected-mark{visibility:hidden;flex:none}
+.source-option.selected .selected-mark{visibility:visible}
+@media(max-width:480px){.source-options{grid-template-columns:1fr}.source-option{padding:10px}}

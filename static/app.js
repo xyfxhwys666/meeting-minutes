@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const state = { ws: null, stream: null, context: null, node: null, source: null, started: 0, interval: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
+const state = { ws: null, streams: [], context: null, node: null, sources: [], mixer: null, started: 0, interval: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
 const sample = "主持人：今天讨论新版移动端上线安排。产品页面已经完成初稿，用户测试反馈登录流程步骤偏多。张敏建议保留短信登录，并在首页增加最近使用入口。大家同意优先解决登录流程，决定本周五前完成新版交互稿。由张敏负责交互稿，周五前提交给研发。李强负责接口联调，下周一完成。测试组准备回归用例，下周二开始验证。下次会议再确认正式上线日期。";
 let toastTimer;
 
@@ -110,10 +110,24 @@ async function startRecording() {
     return;
   }
   state.confirmedStart = false;
-  if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) { toast('当前浏览器不支持音频采集，请使用最新版 Chrome 或 Edge'); return; }
+  const useMicrophone = $('microphoneSource').checked;
+  const useSystemAudio = $('systemAudioSource').checked;
+  if (!useMicrophone && !useSystemAudio) { toast('请至少选择一种声音来源'); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode || (useSystemAudio && !navigator.mediaDevices?.getDisplayMedia)) { toast('当前浏览器不支持所选音频采集，请使用最新版桌面版 Chrome 或 Edge'); return; }
   try {
     state.transcriptPrefix = $('transcript').value.trim();
-    state.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    // Request screen sharing before the first await so the browser preserves the user's click gesture.
+    state.context = new AudioContext();
+    if (useSystemAudio) {
+      const systemStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      state.streams.push(systemStream);
+      if (!systemStream.getAudioTracks().length) throw new Error('没有收到系统音频。请在共享窗口中开启“共享音频”后重试');
+    }
+    if (useMicrophone) {
+      const microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      state.streams.push(microphoneStream);
+    }
+    state.streams.forEach(stream => stream.getTracks().forEach(track => { track.onended = () => { if (state.recording) stopRecording(); }; }));
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
     state.ws = new WebSocket(`${scheme}//${location.host}/api/live`);
     state.ws.binaryType = 'arraybuffer';
@@ -138,12 +152,17 @@ async function startRecording() {
       $('transcript').readOnly = false;
       $('recordButton').disabled = false;
     };
-    state.context = new AudioContext();
-    await state.context.audioWorklet.addModule('/static/audio-worklet.js?v=20261216.2');
-    state.source = state.context.createMediaStreamSource(state.stream);
+    await state.context.audioWorklet.addModule('/static/audio-worklet.js?v=20261216.4');
     state.node = new AudioWorkletNode(state.context, 'pcm-processor');
     state.node.port.onmessage = event => { if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(event.data); };
-    state.source.connect(state.node);
+    state.mixer = state.context.createGain();
+    state.mixer.gain.value = 1 / state.streams.length;
+    state.streams.forEach(stream => {
+      const source = state.context.createMediaStreamSource(stream);
+      state.sources.push(source);
+      source.connect(state.mixer);
+    });
+    state.mixer.connect(state.node);
     const muteMonitor = state.context.createGain();
     muteMonitor.gain.value = 0;
     state.node.connect(muteMonitor).connect(state.context.destination);
@@ -154,10 +173,10 @@ async function startRecording() {
     $('recordingBadge').classList.add('active');
     $('recordingBadge').textContent = '录音中';
     $('recordText').textContent = '结束录音';
-    $('liveStatus').textContent = '正在接收音频';
+    $('liveStatus').textContent = `正在接收${useMicrophone && useSystemAudio ? '麦克风与系统音频' : useMicrophone ? '麦克风' : '系统音频'}`;
     state.interval = setInterval(() => { const s = Math.floor((Date.now() - state.started) / 1000); $('timer').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }, 1000);
   } catch (error) {
-    toast(error.name === 'NotAllowedError' ? '请允许浏览器使用麦克风' : error.message);
+    toast(error.name === 'NotAllowedError' ? '录音权限已取消或被拒绝，请允许浏览器使用所选音频来源' : error.message);
     await stopRecording(false);
     $('transcript').readOnly = false;
   }
@@ -167,10 +186,13 @@ async function stopRecording(sendStop = true) {
   state.recording = false;
   clearInterval(state.interval);
   state.node?.disconnect();
-  state.source?.disconnect();
-  state.stream?.getTracks().forEach(track => track.stop());
+  state.sources.forEach(source => source.disconnect());
+  state.mixer?.disconnect();
+  state.streams.forEach(stream => stream.getTracks().forEach(track => { track.onended = null; track.stop(); }));
   await state.context?.close().catch(() => {});
-  state.node = state.source = state.stream = state.context = null;
+  state.node = state.mixer = state.context = null;
+  state.sources = [];
+  state.streams = [];
   if (state.ws?.readyState === WebSocket.OPEN && sendStop) {
     state.finalizing = true;
     $('recordButton').disabled = true;
@@ -209,6 +231,14 @@ $('startNow').addEventListener('click', () => {
   state.confirmedStart = true;
   startRecording();
 });
+function updateSourceSelection() {
+  document.querySelectorAll('.source-option').forEach(option => {
+    const input = option.querySelector('.source-toggle');
+    option.classList.toggle('selected', input.checked);
+  });
+}
+$('microphoneSource').addEventListener('change', updateSourceSelection);
+$('systemAudioSource').addEventListener('change', updateSourceSelection);
 $('openSettings').addEventListener('click', async () => { try { await loadSettings(); showDialog('settingsDialog'); } catch (error) { toast(error.message); } });
 $('openSettingsTop').addEventListener('click', () => $('openSettings').click());
 $('recordDialogSettings').addEventListener('click', async () => { hideDialog('recordDialog'); try { await loadSettings(); showDialog('settingsDialog'); } catch (error) { toast(error.message); } });

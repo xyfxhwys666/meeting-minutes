@@ -7,9 +7,13 @@ class PCMProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs) {
-    const input = inputs[0]?.[0];
-    if (!input) return true;
-    for (let i = 0; i < input.length; i++) this.samples.push(input[i]);
+    const channels = inputs[0];
+    if (!channels?.length) return true;
+    for (let i = 0; i < channels[0].length; i++) {
+      let sample = 0;
+      for (const channel of channels) sample += channel[i];
+      this.samples.push(sample / channels.length);
+    }
     const pcm = [];
     while (this.cursor + 1 < this.samples.length) {
       const index = Math.floor(this.cursor);
