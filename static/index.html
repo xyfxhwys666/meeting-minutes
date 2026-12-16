@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#f5f6f6">
   <title>会记 · 智能会议纪要</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css?v=20261216.5">
-  <link rel="stylesheet" href="/static/responsive.css?v=20261216.5">
-  <link rel="stylesheet" href="/static/icons.css?v=20261216.5">
-  <link rel="stylesheet" href="/static/audio-sources.css?v=20261216.5">
+  <link rel="stylesheet" href="/static/styles.css?v=20261216.7">
+  <link rel="stylesheet" href="/static/responsive.css?v=20261216.7">
+  <link rel="stylesheet" href="/static/icons.css?v=20261216.7">
+  <link rel="stylesheet" href="/static/audio-sources.css?v=20261216.7">
 </head>
 <body>
   <div class="app-shell">
@@ -31,7 +31,7 @@
     <main class="main">
       <header class="topbar">
         <div><span class="eyebrow">MEETING WORKSPACE</span><h1>会议记录</h1><p class="page-subtitle">录下讨论，整理成清晰可执行的会议纪要。</p></div>
-        <div class="top-actions"><span class="local-badge"><span class="mode-dot"></span><span id="modeLabel">本地处理</span></span><button class="icon-button settings-button" id="openSettingsTop" type="button" title="模型设置" aria-label="模型设置"><img src="/static/icons/settings.svg" alt=""></button></div>
+        <div class="top-actions"><button class="mobile-history secondary-button" id="openHistoryMobile" type="button">最近会议</button><span class="local-badge"><span class="mode-dot"></span><span id="modeLabel">本地处理</span></span><button class="icon-button settings-button" id="openSettingsTop" type="button" title="模型设置" aria-label="模型设置"><img src="/static/icons/settings.svg" alt=""></button></div>
       </header>
       <section class="meeting-meta" aria-label="会议信息">
         <label>会议主题<input id="topic" type="text" maxlength="120" placeholder="例如：产品迭代周会"></label>
@@ -48,12 +48,20 @@
         </section>
         <section class="panel minutes-panel" aria-labelledby="minutesTitle">
           <div class="panel-heading"><div><div class="section-kicker">02 / ORGANIZE</div><h2 id="minutesTitle">会议纪要</h2></div><span class="result-status" id="resultStatus">尚未生成</span></div>
-          <div class="minutes-actions"><button id="generateButton" class="primary-button" type="button">生成纪要</button><button id="copyButton" class="icon-button" type="button" title="复制纪要" aria-label="复制纪要" disabled><img src="/static/icons/copy.svg" alt=""></button><button id="exportButton" class="icon-button" type="button" title="导出 Word" aria-label="导出 Word" disabled><img src="/static/icons/download.svg" alt=""></button></div>
+          <div class="minutes-actions"><button id="generateButton" class="primary-button" type="button">生成纪要</button><select id="exportFormat" class="export-format" aria-label="导出格式"><option value="docx">Word (.docx)</option><option value="pdf">PDF（打印/另存为）</option><option value="txt">纯文本 (.txt)</option><option value="md">Markdown (.md)</option></select><button id="copyButton" class="icon-button" type="button" title="复制纪要" aria-label="复制纪要" disabled><img src="/static/icons/copy.svg" alt=""></button><button id="exportButton" class="icon-button" type="button" title="按所选格式导出" aria-label="按所选格式导出" disabled><img src="/static/icons/download.svg" alt=""></button></div>
           <div id="minutesContent" class="minutes-content"><div class="empty-state"><div class="empty-symbol">≡</div><strong>纪要将在这里呈现</strong><p>完成录音或粘贴转写文本后，即可生成讨论要点、决策和行动项。</p></div></div>
         </section>
       </div>
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
     </main>
+  </div>
+
+  <div class="dialog-backdrop" id="historyDialog" hidden>
+    <section class="dialog history-dialog" role="dialog" aria-modal="true" aria-labelledby="historyDialogTitle">
+      <button class="dialog-close" type="button" data-close="historyDialog" aria-label="关闭">×</button>
+      <div class="dialog-heading"><span class="dialog-icon"><img src="/static/icons/notes.svg" alt=""></span><div><h2 id="historyDialogTitle">最近会议</h2><p>已生成的纪要和暂存的未完成草稿都在这里。</p></div></div>
+      <div id="historyDialogList" class="history-dialog-list"><span class="history-empty">正在读取会议记录…</span></div>
+    </section>
   </div>
 
   <div class="dialog-backdrop" id="recordDialog" hidden>
@@ -88,7 +96,7 @@
       <div class="dialog-heading"><span class="dialog-icon"><img src="/static/icons/settings.svg" alt=""></span><div><h2 id="settingsTitle">模型与密钥设置</h2><p>为语音转写和会议纪要分别选择处理方式。</p></div></div>
       <form id="settingsForm">
         <div class="setting-row"><div><label for="asrProvider">语音转写</label><small>本地处理无需密钥；云端识别需兼容 OpenAI 音频接口</small></div><select id="asrProvider"><option value="local">本地 Whisper</option><option value="cloud">云端模型</option></select></div>
-        <div class="setting-row nested-setting" id="localModelRow"><div><label for="localModel">本地模型</label><small>模型越大通常越准确，也需要更多内存和时间</small></div><select id="localModel"><option value="tiny">Tiny · 最快</option><option value="base">Base · 快速</option><option value="small">Small · 推荐</option><option value="medium">Medium · 更准确</option><option value="large-v3-turbo">Large v3 Turbo · 高精度</option><option value="large-v3">Large v3 · 最高精度</option></select></div>
+        <div class="setting-row nested-setting" id="localModelRow"><div><label for="localModel">本地模型</label><small>模型越大通常越准确，也需要更多内存和时间</small></div><select id="localModel"><option value="tiny">Tiny · 最快</option><option value="base">Base · 快速</option><option value="small">Small · 轻量</option><option value="medium">Medium · 更准确</option><option value="large-v3-turbo">Large v3 Turbo · 高精度</option><option value="large-v3">Large v3 · 最高精度</option></select></div>
         <div class="setting-row"><div><label for="minutesProvider">会议纪要</label><small>云端语言模型更擅长总结上下文和提取行动项</small></div><select id="minutesProvider"><option value="local">本地规则整理</option><option value="cloud">云端语言模型</option></select></div>
         <div class="cloud-settings" id="cloudSettings" hidden>
           <div class="setting-row cloud-provider-row"><div><label for="cloudProvider">云端服务商</label><small>分别保存每个服务商的密钥，可随时切换</small></div><select id="cloudProvider"><option value="deepseek">DeepSeek</option><option value="aliyun">阿里云百炼</option><option value="custom">自定义兼容服务</option></select></div>
@@ -103,6 +111,6 @@
       </form>
     </section>
   </div>
-  <script src="/static/app.js?v=20261216.5"></script>
+  <script src="/static/app.js?v=20261216.7"></script>
 </body>
 </html>

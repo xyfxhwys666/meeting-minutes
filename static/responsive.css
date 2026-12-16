@@ -34,3 +34,8 @@
   .settings-dialog { max-height: 94vh; }
   .model-fields .dialog-input { height: 39px; }
 }
+@media (max-width: 680px) {
+  .minutes-actions { flex-wrap: wrap; }
+  .minutes-actions .primary-button { flex: 1 0 100%; margin-right: 0; }
+  .export-format { flex: 1; max-width: none; min-width: 120px; }
+}

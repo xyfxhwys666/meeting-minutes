@@ -63,10 +63,19 @@ app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
 class MeetingInput(BaseModel):
+    meeting_id: int | None = None
     topic: str = Field(default="未命名会议", max_length=120)
     date: str = Field(default="", max_length=50)
     participants: str = Field(default="", max_length=500)
     transcript: str = Field(min_length=1, max_length=100_000)
+
+
+class MeetingDraftInput(BaseModel):
+    meeting_id: int | None = None
+    topic: str = Field(default="未命名会议", max_length=120)
+    date: str = Field(default="", max_length=50)
+    participants: str = Field(default="", max_length=500)
+    transcript: str = Field(default="", max_length=100_000)
 
 
 class Action(BaseModel):
@@ -190,6 +199,9 @@ def init_db():
             topic TEXT NOT NULL,
             minutes TEXT NOT NULL
         )""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(meetings)")}
+        if "status" not in columns:
+            db.execute("ALTER TABLE meetings ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'")
 
 
 @app.on_event("startup")
@@ -545,16 +557,50 @@ async def create_meeting(data: MeetingInput):
         raise HTTPException(422, "转写内容不能为空")
     minutes = await generate_minutes(data)
     with database() as db:
-        db.execute("INSERT INTO meetings(created_at, topic, minutes) VALUES (?, ?, ?)",
-                   (datetime.now().isoformat(timespec="seconds"), minutes.topic, minutes.model_dump_json()))
+        if data.meeting_id is not None:
+            updated = db.execute(
+                "UPDATE meetings SET topic = ?, minutes = ?, status = 'ready' WHERE id = ?",
+                (minutes.topic, minutes.model_dump_json(), data.meeting_id),
+            ).rowcount
+            if not updated:
+                raise HTTPException(404, "待更新的会议记录不存在")
+        else:
+            db.execute("INSERT INTO meetings(created_at, topic, minutes, status) VALUES (?, ?, ?, 'ready')",
+                       (datetime.now().isoformat(timespec="seconds"), minutes.topic, minutes.model_dump_json()))
     return minutes
+
+
+@app.post("/api/meetings/draft")
+def save_meeting_draft(data: MeetingDraftInput):
+    minutes = Minutes(
+        topic=data.topic.strip() or "未命名会议",
+        date=data.date.strip() or datetime.now().strftime("%Y-%m-%d %H:%M"),
+        participants=data.participants.strip() or "待补充",
+        summary="尚未生成纪要",
+        points=[], decisions=[], actions=[], transcript=clean_transcript(data.transcript),
+    )
+    payload = minutes.model_dump_json()
+    with database() as db:
+        if data.meeting_id is not None:
+            updated = db.execute(
+                "UPDATE meetings SET topic = ?, minutes = ?, status = 'draft' WHERE id = ?",
+                (minutes.topic, payload, data.meeting_id),
+            ).rowcount
+            if updated:
+                return {"id": data.meeting_id}
+            raise HTTPException(404, "待更新的会议记录不存在")
+        cursor = db.execute(
+            "INSERT INTO meetings(created_at, topic, minutes, status) VALUES (?, ?, ?, 'draft')",
+            (datetime.now().isoformat(timespec="seconds"), minutes.topic, payload),
+        )
+        return {"id": cursor.lastrowid}
 
 
 @app.get("/api/meetings")
 def list_meetings():
     with database() as db:
-        rows = db.execute("SELECT id, created_at, topic FROM meetings ORDER BY id DESC LIMIT 30").fetchall()
-    return [{"id": row[0], "created_at": row[1], "topic": row[2]} for row in rows]
+        rows = db.execute("SELECT id, created_at, topic, status FROM meetings ORDER BY id DESC LIMIT 30").fetchall()
+    return [{"id": row[0], "created_at": row[1], "topic": row[2], "status": row[3]} for row in rows]
 
 
 @app.get("/api/meetings/{meeting_id}", response_model=Minutes)

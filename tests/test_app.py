@@ -87,6 +87,35 @@ class MeetingFlowTests(unittest.TestCase):
         response = self.client.post("/api/meetings", json={"transcript": "   "})
         self.assertEqual(response.status_code, 422)
 
+    def test_draft_is_saved_updated_and_promoted_without_duplicate_history(self):
+        first = self.client.post("/api/meetings/draft", json={
+            "topic": "草稿会议", "date": "2026-12-16 10:00", "transcript": "讨论登录流程。"
+        })
+        self.assertEqual(first.status_code, 200)
+        meeting_id = first.json()["id"]
+        self.assertEqual(self.client.get("/api/meetings").json()[0]["status"], "draft")
+
+        updated = self.client.post("/api/meetings/draft", json={
+            "meeting_id": meeting_id, "topic": "草稿会议更新", "transcript": "讨论登录流程。周五提交。"
+        })
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["id"], meeting_id)
+
+        generated = self.client.post("/api/meetings", json={
+            "meeting_id": meeting_id, "topic": "草稿会议更新", "transcript": "讨论登录流程。大家决定周五提交。"
+        })
+        self.assertEqual(generated.status_code, 200)
+        history = self.client.get("/api/meetings").json()
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["status"], "ready")
+        self.assertEqual(self.client.get(f"/api/meetings/{meeting_id}").json()["topic"], "草稿会议更新")
+
+    def test_draft_update_rejects_unknown_meeting_id(self):
+        response = self.client.post("/api/meetings/draft", json={
+            "meeting_id": 999, "topic": "无效记录", "transcript": "测试"
+        })
+        self.assertEqual(response.status_code, 404)
+
     def test_model_settings_save_key_without_returning_it(self):
         response = self.client.put("/api/settings/models", json={
             "asr_provider": "cloud", "minutes_provider": "cloud", "local_model": "small",

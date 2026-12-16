@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const state = { ws: null, streams: [], context: null, node: null, sources: [], mixer: null, started: 0, interval: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
+const state = { ws: null, streams: [], context: null, node: null, sources: [], mixer: null, started: 0, interval: null, draftTimer: null, draftSave: Promise.resolve(), draftRevision: 0, workspaceVersion: 0, dirty: false, meetingId: null, recording: false, finalizing: false, transcriptPrefix: '', minutes: null, settings: null };
 const sample = "主持人：今天讨论新版移动端上线安排。产品页面已经完成初稿，用户测试反馈登录流程步骤偏多。张敏建议保留短信登录，并在首页增加最近使用入口。大家同意优先解决登录流程，决定本周五前完成新版交互稿。由张敏负责交互稿，周五前提交给研发。李强负责接口联调，下周一完成。测试组准备回归用例，下周二开始验证。下次会议再确认正式上线日期。";
 let toastTimer;
 
@@ -22,6 +22,45 @@ function dateValue() {
 function setTranscript(value) {
   $('transcript').value = value;
   $('charCount').textContent = `${value.length} 字`;
+  markDraftDirty();
+}
+
+function draftPayload() {
+  return { meeting_id: state.meetingId, topic: $('topic').value, date: $('date').value.replace('T', ' '), participants: $('participants').value, transcript: $('transcript').value };
+}
+
+async function persistDraft() {
+  clearTimeout(state.draftTimer);
+  const version = state.workspaceVersion;
+  if (!state.dirty) return state.draftSave;
+  state.draftSave = state.draftSave.catch(() => {}).then(async () => {
+    while (state.workspaceVersion === version && state.dirty) {
+      const revision = state.draftRevision;
+      const payload = draftPayload();
+      if (!payload.topic.trim() && !payload.participants.trim() && !payload.transcript.trim()) return;
+      const response = await fetch('/api/meetings/draft', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || '草稿保存失败');
+      if (state.workspaceVersion !== version) return;
+      state.meetingId = result.id;
+      if (state.draftRevision === revision) state.dirty = false;
+      refreshHistory();
+    }
+  });
+  await state.draftSave;
+}
+
+function markDraftDirty() {
+  state.dirty = true;
+  state.draftRevision += 1;
+  scheduleDraftSave();
+}
+
+function scheduleDraftSave() {
+  clearTimeout(state.draftTimer);
+  if (!state.dirty) return;
+  if (!state.meetingId && !$('topic').value.trim() && !$('participants').value.trim() && !$('transcript').value.trim()) return;
+  state.draftTimer = setTimeout(() => persistDraft().catch(() => {}), 900);
 }
 
 function showDialog(id) {
@@ -87,7 +126,8 @@ function renderMinutes(minutes) {
     <h3>会议摘要</h3><p>${escapeHTML(minutes.summary)}</p>
     <h3>讨论要点</h3>${items(minutes.points)}
     <h3>决策事项</h3>${items(minutes.decisions)}
-    <h3>行动项</h3>${minutes.actions.length ? `<table><thead><tr><th>任务</th><th>负责人</th><th>期限</th></tr></thead><tbody>${minutes.actions.map(a => `<tr><td>${escapeHTML(a.task)}</td><td>${escapeHTML(a.owner)}</td><td>${escapeHTML(a.deadline)}</td></tr>`).join('')}</tbody></table>` : '<p class="none">暂无</p>'}`;
+    <h3>行动项</h3>${minutes.actions.length ? `<table><thead><tr><th>任务</th><th>负责人</th><th>期限</th></tr></thead><tbody>${minutes.actions.map(a => `<tr><td>${escapeHTML(a.task)}</td><td>${escapeHTML(a.owner)}</td><td>${escapeHTML(a.deadline)}</td></tr>`).join('')}</tbody></table>` : '<p class="none">暂无</p>'}
+    <h3>原始转写</h3><p class="transcript-export">${escapeHTML(minutes.transcript)}</p>`;
 }
 
 function minutesText(m) {
@@ -98,8 +138,14 @@ async function refreshHistory() {
   try {
     const response = await fetch('/api/meetings');
     const history = await response.json();
-    $('history').innerHTML = history.length ? history.map(m => `<button class="history-item" type="button" data-id="${m.id}"><strong>${escapeHTML(m.topic)}</strong><small>${escapeHTML(m.created_at.replace('T', ' '))}</small></button>`).join('') : '<span class="history-empty">暂无会议记录</span>';
-  } catch { $('history').innerHTML = '<span class="history-empty">历史记录暂不可用</span>'; }
+    const items = history.length ? history.map(m => `<button class="history-item" type="button" data-id="${m.id}" data-status="${m.status}"><strong>${escapeHTML(m.topic)}${m.status === 'draft' ? ' · 草稿' : ''}</strong><small>${escapeHTML(m.created_at.replace('T', ' '))}</small></button>`).join('') : '<span class="history-empty">暂无会议记录</span>';
+    $('history').innerHTML = items;
+    $('historyDialogList').innerHTML = items;
+  } catch {
+    const error = '<span class="history-empty">历史记录暂不可用</span>';
+    $('history').innerHTML = error;
+    $('historyDialogList').innerHTML = error;
+  }
 }
 
 async function startRecording() {
@@ -213,10 +259,12 @@ async function generate() {
   button.disabled = true;
   button.textContent = '生成中…';
   try {
-    const response = await fetch('/api/meetings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ topic: $('topic').value, date: $('date').value.replace('T', ' '), participants: $('participants').value, transcript }) });
+    await persistDraft();
+    const response = await fetch('/api/meetings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ ...draftPayload(), meeting_id: state.meetingId, transcript }) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || '生成失败');
     renderMinutes(data);
+    state.dirty = false;
     refreshHistory();
     toast('纪要已生成并保存');
   } catch (error) { toast(error.message); }
@@ -226,7 +274,7 @@ async function generate() {
 $('recordButton').addEventListener('click', () => state.recording ? stopRecording() : startRecording());
 $('startNow').addEventListener('click', () => {
   const title = $('recordTitle').value.trim();
-  if (title) $('topic').value = title;
+  if (title) { $('topic').value = title; markDraftDirty(); }
   hideDialog('recordDialog');
   state.confirmedStart = true;
   startRecording();
@@ -285,21 +333,82 @@ $('settingsForm').addEventListener('submit', async event => {
     message.textContent = error.message;
   } finally { button.disabled = false; }
 });
-$('transcript').addEventListener('input', () => { $('charCount').textContent = `${$('transcript').value.length} 字`; });
+$('transcript').addEventListener('input', () => { $('charCount').textContent = `${$('transcript').value.length} 字`; markDraftDirty(); });
+$('topic').addEventListener('input', markDraftDirty);
+$('date').addEventListener('change', markDraftDirty);
+$('participants').addEventListener('input', markDraftDirty);
 $('sampleButton').addEventListener('click', () => { if (state.recording || state.finalizing) return toast('请先等待转写完成'); $('topic').value = '移动端产品迭代周会'; $('participants').value = '张敏、李强、测试组'; setTranscript(sample); toast('已载入示例会议记录'); });
 $('generateButton').addEventListener('click', generate);
 $('copyButton').addEventListener('click', async () => { try { await navigator.clipboard.writeText(minutesText(state.minutes)); toast('纪要已复制'); } catch { toast('复制失败，请检查浏览器权限'); } });
 $('exportButton').addEventListener('click', async () => {
   try {
+    const format = $('exportFormat').value;
+    const baseName = state.minutes.topic.replace(/[\\/:*?"<>|]/g, '_') || '会议纪要';
+    if (format === 'pdf') { window.print(); return; }
+    if (format === 'txt' || format === 'md') {
+      const m = state.minutes;
+      const text = format === 'md'
+        ? `# ${m.topic}\n\n- 会议时间：${m.date}\n- 参与人：${m.participants}\n\n## 会议摘要\n\n${m.summary}\n\n## 讨论要点\n\n${m.points.map(x => `- ${x}`).join('\n') || '暂无'}\n\n## 决策事项\n\n${m.decisions.map(x => `- ${x}`).join('\n') || '暂无'}\n\n## 行动项\n\n| 任务 | 负责人 | 期限 |\n| --- | --- | --- |\n${m.actions.map(a => `| ${a.task.replaceAll('|', '\\|')} | ${a.owner.replaceAll('|', '\\|')} | ${a.deadline.replaceAll('|', '\\|')} |`).join('\n') || '| 暂无 | | |'}\n\n## 原始转写\n\n${m.transcript}`
+        : `${minutesText(m)}\n\n原始转写\n${m.transcript}`;
+      const url = URL.createObjectURL(new Blob(['\ufeff', text], { type: `text/${format};charset=utf-8` }));
+      const a = document.createElement('a'); a.href = url; a.download = `${baseName}.${format}`; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
     const response = await fetch('/api/export/docx', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(state.minutes) });
     if (!response.ok) throw new Error('导出失败');
     const url = URL.createObjectURL(await response.blob());
-    const a = document.createElement('a'); a.href = url; a.download = `${state.minutes.topic.replace(/[\\/:*?"<>|]/g, '_') || '会议纪要'}.docx`; a.click();
+    const a = document.createElement('a'); a.href = url; a.download = `${baseName}.docx`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) { toast(error.message); }
 });
-$('newMeeting').addEventListener('click', () => { if (state.recording || state.finalizing) return toast('请先等待转写完成'); $('topic').value = ''; $('date').value = dateValue(); $('participants').value = ''; setTranscript(''); state.minutes = null; $('copyButton').disabled = $('exportButton').disabled = true; $('resultStatus').textContent = '尚未生成'; $('minutesContent').innerHTML = '<div class="empty-state"><div class="empty-symbol">≡</div><strong>纪要将在这里呈现</strong><p>完成录音或粘贴转写文本后，即可生成讨论要点、决策和行动项。</p></div>'; $('timer').textContent = '00:00'; });
-$('history').addEventListener('click', async event => { const button = event.target.closest('[data-id]'); if (!button || state.recording || state.finalizing) return; try { const response = await fetch(`/api/meetings/${button.dataset.id}`); if (!response.ok) throw new Error('加载失败'); const data = await response.json(); $('topic').value = data.topic; $('date').value = data.date.replace(' ', 'T').slice(0, 16); $('participants').value = data.participants; setTranscript(data.transcript); renderMinutes(data); } catch (error) { toast(error.message); } });
+$('newMeeting').addEventListener('click', async () => {
+  if (state.recording || state.finalizing) return toast('请先结束录音并等待转写完成');
+  try { await persistDraft(); } catch (error) { toast(error.message); return; }
+  state.workspaceVersion += 1;
+  state.meetingId = null;
+  state.dirty = false;
+  $('topic').value = '';
+  $('date').value = dateValue();
+  $('participants').value = '';
+  setTranscript('');
+  state.dirty = false;
+  state.minutes = null;
+  $('copyButton').disabled = $('exportButton').disabled = true;
+  $('resultStatus').textContent = '尚未生成';
+  $('minutesContent').innerHTML = '<div class="empty-state"><div class="empty-symbol">≡</div><strong>纪要将在这里呈现</strong><p>完成录音或粘贴转写文本后，即可生成讨论要点、决策和行动项。</p></div>';
+  $('timer').textContent = '00:00';
+});
+$('history').addEventListener('click', loadHistoryItem);
+$('historyDialogList').addEventListener('click', loadHistoryItem);
+$('openHistoryMobile').addEventListener('click', () => { refreshHistory(); showDialog('historyDialog'); });
+async function loadHistoryItem(event) {
+  const button = event.target.closest('[data-id]');
+  if (!button || state.recording || state.finalizing) return;
+  try {
+    const response = await fetch(`/api/meetings/${button.dataset.id}`);
+    if (!response.ok) throw new Error('加载失败');
+    const data = await response.json();
+    state.workspaceVersion += 1;
+    state.meetingId = Number(button.dataset.id);
+    state.dirty = false;
+    $('topic').value = data.topic;
+    $('date').value = data.date.replace(' ', 'T').slice(0, 16);
+    $('participants').value = data.participants;
+    $('transcript').value = data.transcript;
+    $('transcript').readOnly = false;
+    $('charCount').textContent = `${data.transcript.length} 字`;
+    state.minutes = button.dataset.status === 'draft' ? null : data;
+    $('generateButton').disabled = false;
+    if (button.dataset.status === 'draft') {
+      state.minutes = null;
+      $('copyButton').disabled = $('exportButton').disabled = true;
+      $('resultStatus').textContent = '草稿';
+      $('minutesContent').innerHTML = '<div class="empty-state"><div class="empty-symbol">≡</div><strong>草稿尚未生成纪要</strong><p>校对转写内容后点击“生成纪要”。</p></div>';
+    } else renderMinutes(data);
+    hideDialog('historyDialog');
+  } catch (error) { toast(error.message); }
+}
 $('date').value = dateValue();
 refreshHistory();
 loadSettings().catch(() => { $('serviceStatus').textContent = '服务异常'; });
